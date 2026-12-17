@@ -195,9 +195,11 @@ class ForestBanner extends StatelessWidget {
     super.key,
     required this.child,
     this.padding = const EdgeInsets.all(20),
+    this.trailingLines = false,
   });
   final Widget child;
   final EdgeInsets padding;
+  final bool trailingLines;
 
   @override
   Widget build(BuildContext context) => ClipRRect(
@@ -211,7 +213,7 @@ class ForestBanner extends StatelessWidget {
         ),
       ),
       child: CustomPaint(
-        painter: const _Contours(),
+        painter: _Contours(trailingLines),
         child: Padding(padding: padding, child: child),
       ),
     ),
@@ -219,13 +221,18 @@ class ForestBanner extends StatelessWidget {
 }
 
 class _Contours extends CustomPainter {
-  const _Contours();
+  const _Contours(this.trailing);
+  final bool trailing;
   @override
   void paint(Canvas canvas, Size size) {
     final p = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = .8;
     final w = size.width, h = size.height;
+    if (trailing) {
+      canvas.translate(w * .46, h * .25);
+      canvas.scale(.66, .52);
+    }
     for (var i = -6; i < 17; i++) {
       final d = i * 8.0;
       p.color = i == 3 ? const Color(0x9dd4bd86) : const Color(0x357dc4a2);
@@ -247,7 +254,7 @@ class _Contours extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_Contours oldDelegate) => false;
+  bool shouldRepaint(_Contours oldDelegate) => trailing != oldDelegate.trailing;
 }
 
 class LabelTag extends StatelessWidget {
@@ -367,8 +374,8 @@ class AppearanceMenu extends StatelessWidget {
       tooltip: '切换主题',
       onSelected: appearance.choose,
       icon: Icon(
-        context.dark ? Icons.dark_mode_outlined : Icons.light_mode_outlined,
-        color: context.colors.primary,
+        Icons.settings_outlined,
+        color: context.dark ? const Color(0xffb9d9cb) : context.colors.primary,
       ),
       color: context.panel,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),

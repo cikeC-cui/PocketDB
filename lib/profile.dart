@@ -18,6 +18,8 @@ class Profile {
     required this.database,
     required this.user,
     required this.tls,
+    this.alias = '',
+    this.pinned = false,
   });
 
   final Engine engine;
@@ -26,15 +28,22 @@ class Profile {
   final String database;
   final String user;
   final bool tls;
+  final String alias;
+  final bool pinned;
+  String get title => alias.isEmpty ? database : alias;
 
   bool get isPostgres => engine == Engine.postgres;
   String get address => '$host:$port';
 
-  Profile atDatabase(String name) => Profile(
+  Profile atDatabase(String name) => copy(database: name);
+
+  Profile copy({String? database, String? alias, bool? pinned}) => Profile(
     engine: engine,
     host: host,
     port: port,
-    database: name,
+    database: database ?? this.database,
+    alias: alias ?? this.alias,
+    pinned: pinned ?? this.pinned,
     user: user,
     tls: tls,
   );
@@ -46,18 +55,27 @@ class Profile {
       user == other.user &&
       tls == other.tls;
 
-  String encode() => jsonEncode({
+  // Keep the v0.3 credential identifier independent of presentation metadata.
+  String get identity => jsonEncode(_endpoint);
+  Map<String, Object> get _endpoint => {
     'engine': engine.name,
     'host': host,
     'port': port,
     'database': database,
     'user': user,
     'tls': tls,
+  };
+
+  String encode() => jsonEncode({
+    ..._endpoint,
+    if (alias.isNotEmpty) 'alias': alias,
+    if (pinned) 'pinned': true,
   });
 
   static Profile? decode(String entry) {
     try {
-      if (jsonDecode(entry) case {
+      final data = jsonDecode(entry);
+      if (data case {
         'engine': String kind,
         'host': String host,
         'port': int port,
@@ -72,6 +90,8 @@ class Profile {
           database: database,
           user: user,
           tls: tls,
+          pinned: data['pinned'] == true,
+          alias: data['alias'] is String ? data['alias'] as String : '',
         );
       }
     } on FormatException {

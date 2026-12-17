@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import 'components.dart';
 import 'database.dart';
 import 'database_picker.dart';
-import 'profile.dart';
 import 'design.dart';
 import 'editor.dart';
 import 'queries.dart';
@@ -17,7 +16,7 @@ class CatalogPage extends StatefulWidget {
     this.onSelected,
   });
   final Browser db;
-  final Future<void> Function(Profile p)? onSelected;
+  final Future<void> Function(Browser db, List<TableRef> tables)? onSelected;
   final List<TableRef> initial;
 
   @override
@@ -59,7 +58,7 @@ class _CatalogPageState extends State<CatalogPage> {
         kind = _Kind.all;
         catalog = Future.value(tables);
       });
-      await widget.onSelected?.call(next.profile);
+      await widget.onSelected?.call(next, tables);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(
@@ -81,10 +80,11 @@ class _CatalogPageState extends State<CatalogPage> {
         children: [
           Row(
             children: [
-              if (!context.largeText) ...[
-                const FrogMark(size: 42),
-                const SizedBox(width: 12),
-              ],
+              IconButton(
+                tooltip: '返回我的连接',
+                onPressed: () => Navigator.pop(context),
+                icon: const Icon(Icons.arrow_back_rounded, color: ivory),
+              ),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -124,7 +124,7 @@ class _CatalogPageState extends State<CatalogPage> {
               ),
               IconButton(
                 tooltip: '断开连接',
-                onPressed: () => Navigator.pop(context),
+                onPressed: () => Navigator.pop(context, true),
                 icon: const Icon(Icons.logout_rounded, color: ivory),
               ),
             ],

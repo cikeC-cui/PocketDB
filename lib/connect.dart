@@ -1,173 +1,151 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'catalog.dart';
 import 'components.dart';
 import 'database.dart';
-import 'design.dart';
 import 'database_picker.dart';
+import 'design.dart';
 import 'history.dart';
 import 'profile.dart';
+import 'queries.dart';
+
+typedef OpenDatabase = Browser Function(Profile profile, String password);
+typedef Connected = ({Browser db, List<TableRef> tables});
+
+enum _Action { choose, test, save }
 
 class ConnectPage extends StatefulWidget {
-  const ConnectPage({super.key, this.open = Database.new});
-  final Browser Function(Profile profile, String password) open;
-
+  const ConnectPage({
+    super.key,
+    required this.open,
+    this.initial,
+    this.first = false,
+    this.message,
+  });
+  final OpenDatabase open;
+  final Profile? initial;
+  final bool first;
+  final String? message;
   @override
   State<ConnectPage> createState() => _ConnectPageState();
 }
 
 class _ConnectPageState extends State<ConnectPage> {
+  final store = ConnectionHistory();
   final form = GlobalKey<FormState>();
+  final alias = TextEditingController();
   final host = TextEditingController();
   final port = TextEditingController(text: '3306');
-  final database = TextEditingController();
   final user = TextEditingController();
   final password = TextEditingController();
+  final database = TextEditingController();
   Engine engine = Engine.mysql;
-  bool tls = true, obscure = true, saving = true, busy = true;
-  bool rememberPassword = false;
+  bool tls = true, rememberPassword = false, obscure = true;
+  late bool pinned = widget.initial?.pinned ?? widget.first;
   Profile? storedFor;
-  final store = ConnectionHistory();
+  _Action? action;
+  bool restoring = false;
+  bool get busy => restoring || action != null;
   String? error;
-  List<Profile> history = [];
 
   @override
   void initState() {
     super.initState();
-    _restore();
-  }
-
-  Future<void> _restore() async {
-    try {
-      history = await store.load();
-      if (mounted && history.isNotEmpty) await _fill(history.first);
-    } catch (_) {
-      error = '无法加载最近连接，可以手动填写';
-    } finally {
-      if (mounted) setState(() => busy = false);
-    }
-  }
-
-  Future<void> _fill(Profile p) async {
-    setState(() => busy = true);
-    var hasSecret = false;
-    String? warning;
-    try {
-      hasSecret = await store.hasPassword(p);
-    } catch (_) {
-      warning = '无法访问安全存储，请手动输入密码';
-    }
-    if (!mounted) return;
-    form.currentState?.reset();
-    setState(() {
-      engine = p.engine;
-      host.text = p.host;
-      port.text = p.port.toString();
-      database.text = p.database;
-      user.text = p.user;
-      password.clear();
-      tls = p.tls;
-      obscure = true;
-      error = warning;
-      saving = true;
-      storedFor = hasSecret ? p : null;
-      rememberPassword = hasSecret;
-      busy = false;
-    });
-  }
-
-  void _unlink() {
-    storedFor = null;
-    rememberPassword = false;
-  }
-
-  Future<void> _memory(bool saveConnection, bool saveSecret) async {
-    final linked = storedFor;
-    if (linked != null && !saveSecret) {
-      setState(() => busy = true);
-      try {
-        await store.forgetPassword(linked);
-      } catch (_) {
-        if (mounted) {
-          setState(() {
-            error = '未能清除已存密码，请重试';
-            busy = false;
-          });
-        }
-        return;
-      }
-    }
-    if (!mounted) return;
-    setState(() {
-      if (!saveSecret) _unlink();
-      saving = saveConnection;
-      rememberPassword = saveSecret;
-      busy = false;
-    });
-  }
-
-  Future<void> _record(Profile p, String secret) async {
-    if (!mounted) return;
+    error = widget.message;
+    final p = widget.initial;
+    if (p == null) return;
+    engine = p.engine;
+    alias.text = p.alias;
+    host.text = p.host;
+    port.text = p.port.toString();
+    user.text = p.user;
     database.text = p.database;
-    if (!saving) return;
-    final keep = rememberPassword && secret.isNotEmpty;
+    tls = p.tls;
+    restore(p);
+  }
+
+  Future<void> restore(Profile p) async {
+    restoring = true;
     try {
-      history = await store.remember(p, secret: keep ? secret : null);
-      if (mounted) {
-        setState(() {
-          storedFor = keep ? p : null;
-          rememberPassword = keep;
-        });
-      }
+      rememberPassword = await store.hasPassword(p);
+      if (rememberPassword) storedFor = p;
     } catch (_) {
-      if (!mounted) return;
-      setState(_unlink);
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('连接成功，但保存失败。请检查本机安全存储。')));
+      error = '安全存储不可用，请手动输入密码';
+    } finally {
+      if (mounted) setState(() => restoring = false);
     }
   }
 
   @override
   void dispose() {
-    for (final c in [host, port, database, user, password]) {
+    for (final c in [alias, host, port, user, password, database]) {
       c.dispose();
     }
     super.dispose();
   }
 
-  Future<void> _connect({bool pickOnly = false}) async {
+  void _unlink() {
+    storedFor = null;
+    rememberPassword = false;
+    error = null;
+  }
+
+  void selectEngine(Engine next) {
+    if (busy || next == engine) return;
+    setState(() {
+      if (port.text.isEmpty || port.text == engine.port.toString()) {
+        port.text = next.port.toString();
+      }
+      engine = next;
+      _unlink();
+    });
+  }
+
+  Future<void> _remember(bool value) async {
+    final linked = storedFor;
+    if (!value && linked != null) {
+      setState(() => restoring = true);
+      try {
+        await store.forgetPassword(linked);
+        if (mounted) setState(_unlink);
+      } catch (_) {
+        if (mounted) setState(() => error = '清除已存密码失败，请重试');
+      } finally {
+        if (mounted) setState(() => restoring = false);
+      }
+    } else {
+      setState(() => rememberPassword = value);
+    }
+  }
+
+  Future<void> submit(_Action task) async {
     if (busy) return;
     final invalid = form.currentState!.validateGranularly();
     if (invalid.isNotEmpty) {
-      await Scrollable.ensureVisible(invalid.first.context, alignment: 0.3);
+      await Scrollable.ensureVisible(invalid.first.context, alignment: .3);
       return;
     }
     FocusScope.of(context).unfocus();
-    final p = Profile(
+    final profile = Profile(
       engine: engine,
       host: host.text.trim(),
       port: int.parse(port.text),
-      database: database.text.trim(),
       user: user.text.trim(),
+      database: database.text.trim(),
       tls: tls,
+      alias: alias.text.trim(),
+      pinned: pinned,
     );
     setState(() {
-      busy = true;
-      error = null;
+      action = task;
       obscure = true;
+      error = null;
     });
     try {
       var secret = password.text;
       final linked = storedFor;
       if (linked != null && secret.isEmpty) {
-        String? saved;
-        try {
-          saved = await store.passwordFor(linked, p);
-        } catch (_) {
-          saved = null;
-        }
+        final saved = await store.passwordFor(linked, profile);
         if (!mounted) return;
         if (saved == null) {
           setState(() {
@@ -178,143 +156,52 @@ class _ConnectPageState extends State<ConnectPage> {
         }
         secret = saved;
       }
-      var db = widget.open(p, secret);
-      if (pickOnly || p.database.isEmpty) {
+      var db = widget.open(profile, secret);
+      if (task == _Action.test) {
+        if (profile.database.isEmpty) {
+          await db.databases();
+        } else {
+          await db.tables();
+        }
+        if (mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text('连接测试成功')));
+        }
+        return;
+      }
+      if (task == _Action.choose || profile.database.isEmpty) {
         final name = await chooseDatabase(context, db);
         if (!mounted || name == null) return;
         database.text = name;
-        if (pickOnly) return;
+        if (task == _Action.choose) return;
         db = db.atDatabase(name);
+      }
+      final profiles = await store.load();
+      if (!mounted) return;
+      if (db.profile.identity != widget.initial?.identity &&
+          profiles.any((p) => p.identity == db.profile.identity)) {
+        setState(() => error = '此账号和数据库已有连接，请从首页编辑已有连接。');
+        return;
       }
       final tables = await db.tables();
       if (!mounted) return;
-      password.clear();
-      await _record(db.profile, secret);
-      if (!mounted) return;
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => CatalogPage(
-            db: db,
-            initial: tables,
-            onSelected: (profile) => _record(profile, secret),
-          ),
-        ),
-      );
+      try {
+        await store.remember(
+          db.profile,
+          secret: rememberPassword ? secret : null,
+          replaces: widget.initial,
+        );
+      } catch (_) {
+        if (mounted) setState(() => error = '连接成功，但未能保存，请检查设备安全存储。');
+        return;
+      }
+      if (mounted) Navigator.pop<Connected>(context, (db: db, tables: tables));
     } catch (e) {
       if (mounted) setState(() => error = explain(e));
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) setState(() => action = null);
     }
-  }
-
-  void choose(Engine next) {
-    if (busy || next == engine) return;
-    setState(() {
-      if (port.text.isEmpty || port.text == engine.port.toString()) {
-        port.text = next.port.toString();
-      }
-      _unlink();
-      engine = next;
-      error = null;
-    });
-  }
-
-  Future<void> recent() async {
-    FocusScope.of(context).unfocus();
-    final picked = await showModalBottomSheet<Profile>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (sheet) => StatefulBuilder(
-        builder: (context, update) => SafeArea(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.sizeOf(context).height * .72,
-            ),
-            child: ListView(
-              shrinkWrap: true,
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-              children: [
-                Text('最近连接', style: context.type.titleLarge),
-                const SizedBox(height: 16),
-                for (final p in history)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: Panel(
-                      child: ListTile(
-                        contentPadding: const EdgeInsets.fromLTRB(16, 6, 4, 6),
-                        title: Text(
-                          p.database,
-                          style: context.type.titleMedium,
-                        ),
-                        subtitle: Text(
-                          '${p.engine.title} · ${p.user}@${p.address}',
-                          style: context.type.bodySmall,
-                        ),
-                        leading: Icon(
-                          p.tls ? Icons.lock_outline : Icons.lock_open_outlined,
-                          color: context.colors.primary,
-                        ),
-                        onTap: () => Navigator.pop(sheet, p),
-                        trailing: IconButton(
-                          tooltip: '移除记录',
-                          icon: const Icon(Icons.close_rounded),
-                          onPressed: () async {
-                            try {
-                              final list = await store.remove(p);
-                              if (!mounted) return;
-                              setState(() {
-                                history = list;
-                                if (storedFor?.encode() == p.encode()) {
-                                  _unlink();
-                                }
-                              });
-                            } catch (_) {
-                              if (mounted) {
-                                setState(() => error = '未能移除连接和密码，请重试');
-                              }
-                              if (sheet.mounted) Navigator.pop(sheet);
-                              return;
-                            }
-                            if (!sheet.mounted) return;
-                            if (history.isEmpty) {
-                              Navigator.pop(sheet);
-                            } else {
-                              update(() {});
-                            }
-                          },
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-    if (picked != null && mounted) await _fill(picked);
-  }
-
-  Widget _memoryCheck(String label, bool value, ValueChanged<bool> change) {
-    return InkWell(
-      onTap: busy ? null : () => change(!value),
-      borderRadius: BorderRadius.circular(10),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Checkbox(
-            value: value,
-            onChanged: busy ? null : (v) => change(v!),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(5),
-            ),
-          ),
-          Flexible(child: Text(label, style: context.type.bodyMedium)),
-          const SizedBox(width: 10),
-        ],
-      ),
-    );
   }
 
   Widget _input(
@@ -332,9 +219,13 @@ class _ConnectPageState extends State<ConnectPage> {
       child: TextFormField(
         controller: controller,
         onChanged: (s) {
-          if (storedFor != null && controller != database && !secret) {
+          if (controller != alias &&
+              controller != database &&
+              !secret &&
+              storedFor != null) {
             setState(_unlink);
           }
+          if (error != null) setState(() => error = null);
         },
         enabled: !busy,
         keyboardType: number
@@ -342,7 +233,9 @@ class _ConnectPageState extends State<ConnectPage> {
             : secret
             ? TextInputType.visiblePassword
             : TextInputType.text,
-        textInputAction: secret ? TextInputAction.done : TextInputAction.next,
+        textInputAction: controller == database
+            ? TextInputAction.done
+            : TextInputAction.next,
         enableSuggestions: false,
         autocorrect: false,
         obscureText: secret && obscure,
@@ -368,7 +261,7 @@ class _ConnectPageState extends State<ConnectPage> {
           disabledBorder: none,
           errorBorder: none,
           focusedErrorBorder: none,
-          contentPadding: EdgeInsets.symmetric(vertical: large ? 10 : 15),
+          contentPadding: EdgeInsets.symmetric(vertical: large ? 10 : 13),
           prefixIconConstraints: BoxConstraints(minWidth: large ? 36 : 112),
           prefixIcon: Row(
             mainAxisSize: MainAxisSize.min,
@@ -390,7 +283,7 @@ class _ConnectPageState extends State<ConnectPage> {
               ? IconButton(
                   tooltip: '选择数据库',
                   icon: const Icon(Icons.expand_more_rounded),
-                  onPressed: busy ? null : () => _connect(pickOnly: true),
+                  onPressed: busy ? null : () => submit(_Action.choose),
                 )
               : !secret
               ? null
@@ -408,7 +301,9 @@ class _ConnectPageState extends State<ConnectPage> {
                 ),
         ),
         validator: (s) {
-          if (secret || controller == database) return null;
+          if (secret || controller == database || controller == alias) {
+            return null;
+          }
           final value = s?.trim() ?? '';
           if (value.isEmpty) return '请填写$label';
           if (number && (int.parse(value) < 1 || int.parse(value) > 65535)) {
@@ -419,17 +314,64 @@ class _ConnectPageState extends State<ConnectPage> {
           }
           return null;
         },
-        onFieldSubmitted: secret ? (_) => _connect() : null,
+        onFieldSubmitted: controller == database
+            ? (_) => submit(_Action.save)
+            : null,
       ),
+    );
+  }
+
+  Widget option(
+    String label,
+    IconData icon,
+    bool value,
+    ValueChanged<bool> update,
+  ) {
+    return SwitchListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+      secondary: Icon(
+        icon,
+        size: 21,
+        color: context.dark ? const Color(0xffb9dacb) : context.colors.primary,
+      ),
+      title: Text(label, style: context.type.bodyLarge),
+      value: value,
+      onChanged: busy ? null : update,
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final connecting = busy && ModalRoute.isCurrentOf(context) == true;
     const line = Divider(indent: 46, endIndent: 16);
-    const gap = SizedBox(height: 16);
+    const gap = SizedBox(height: 18);
+    final testing = action == _Action.test;
+    final saving =
+        action == _Action.save && ModalRoute.isCurrentOf(context) == true;
+    final testButton = OutlinedButton(
+      onPressed: busy ? null : () => submit(_Action.test),
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size(48, 54),
+        foregroundColor: context.colors.onSurface,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        side: BorderSide(color: context.subtle),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      ),
+      child: Text(
+        testing ? '测试中…' : '测试连接',
+        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+      ),
+    );
+    final saveButton = FilledButton(
+      style: FilledButton.styleFrom(
+        backgroundColor: const Color(0xff0c7058),
+        foregroundColor: Colors.white,
+        minimumSize: const Size(48, 54),
+      ),
+      onPressed: busy ? null : () => submit(_Action.save),
+      child: Text(saving ? '连接中…' : '保存并连接'),
+    );
     return Scaffold(
+      appBar: AppBar(title: Text(widget.initial == null ? '新建连接' : '编辑连接')),
       body: SafeArea(
         child: Align(
           alignment: Alignment.topCenter,
@@ -438,42 +380,26 @@ class _ConnectPageState extends State<ConnectPage> {
             child: Form(
               key: form,
               child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(18, 16, 18, 24),
+                padding: const EdgeInsets.fromLTRB(17, 8, 17, 24),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    const _Brand(),
-                    const SizedBox(height: 14),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text('连接数据库', style: context.type.titleLarge),
-                        ),
-                        if (history.isNotEmpty && context.largeText)
-                          IconButton(
-                            tooltip: '最近连接',
-                            onPressed: busy ? null : recent,
-                            icon: const Icon(Icons.history_rounded),
-                          )
-                        else if (history.isNotEmpty)
-                          TextButton.icon(
-                            onPressed: busy ? null : recent,
-                            icon: const Icon(Icons.history_rounded, size: 19),
-                            label: const Text('最近连接'),
-                          ),
-                        const AppearanceMenu(),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
                     _EngineBar(
                       selected: engine,
-                      choose: choose,
+                      choose: selectEngine,
                       enabled: !busy,
                     ),
                     gap,
                     Panel(
                       child: Column(
                         children: [
+                          _input(
+                            alias,
+                            '连接名称',
+                            Icons.storage_rounded,
+                            hint: '默认使用库名',
+                          ),
+                          line,
                           _input(
                             host,
                             '主机地址',
@@ -490,13 +416,6 @@ class _ConnectPageState extends State<ConnectPage> {
                           ),
                           line,
                           _input(
-                            database,
-                            '数据库名',
-                            Icons.storage_rounded,
-                            hint: '留空可选库',
-                          ),
-                          line,
-                          _input(
                             user,
                             '用户名',
                             Icons.person_outline_rounded,
@@ -510,84 +429,71 @@ class _ConnectPageState extends State<ConnectPage> {
                             hint: storedFor == null ? '请输入密码' : '已加密保存',
                             secret: true,
                           ),
+                          line,
+                          _input(
+                            database,
+                            '数据库名',
+                            Icons.table_rows_outlined,
+                            hint: '留空可选库',
+                          ),
                         ],
                       ),
                     ),
                     gap,
                     Panel(
-                      child: SwitchListTile.adaptive(
-                        contentPadding: const EdgeInsets.only(
-                          left: 16,
-                          right: 10,
-                          top: 2,
-                          bottom: 2,
-                        ),
-                        secondary: Icon(
-                          tls
-                              ? Icons.verified_user_outlined
-                              : Icons.gpp_maybe_outlined,
-                          color: tls
-                              ? context.colors.primary
-                              : context.colors.error,
-                          size: 21,
-                        ),
-                        title: Text(
-                          'TLS 加密',
-                          style: context.type.titleMedium?.copyWith(
-                            fontSize: 15,
+                      child: Column(
+                        children: [
+                          option(
+                            'TLS 加密',
+                            tls
+                                ? Icons.verified_user_outlined
+                                : Icons.gpp_maybe_outlined,
+                            tls,
+                            (v) => setState(() {
+                              tls = v;
+                              _unlink();
+                            }),
                           ),
-                        ),
-                        subtitle: Text(
-                          tls ? '验证服务器证书与主机名' : '连接未加密，仅限可信内网或 VPN',
-                          style: context.type.bodySmall?.copyWith(
-                            color: tls ? context.subtle : context.colors.error,
+                          line,
+                          option(
+                            '记住密码',
+                            Icons.lock_outline_rounded,
+                            rememberPassword,
+                            _remember,
                           ),
-                        ),
-                        value: tls,
-                        onChanged: busy
-                            ? null
-                            : (v) => setState(() {
-                                tls = v;
-                                _unlink();
-                              }),
+                          line,
+                          option(
+                            '设为默认连接',
+                            Icons.star_border_rounded,
+                            pinned,
+                            (v) => setState(() => pinned = v),
+                          ),
+                        ],
                       ),
                     ),
-                    Wrap(
-                      alignment: WrapAlignment.spaceBetween,
-                      children: [
-                        _memoryCheck(
-                          '记住连接',
-                          saving,
-                          (v) => _memory(v, v && rememberPassword),
-                        ),
-                        _memoryCheck(
-                          '记住密码',
-                          rememberPassword,
-                          (v) => _memory(v || saving, v),
-                        ),
-                      ],
-                    ),
+                    if (!tls) ...[gap, const ErrorNote('连接未加密，仅限可信内网或 VPN')],
                     if (rememberPassword)
                       Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
+                        padding: const EdgeInsets.fromLTRB(4, 10, 4, 0),
                         child: Text(
-                          '密码在本机加密保存。能解锁手机的人也能使用此连接。',
+                          '密码在本机加密保存，能解锁手机的人也能使用此连接。',
                           style: context.type.bodySmall,
                         ),
                       ),
-                    if (error != null) ...[ErrorNote(error!), gap],
-                    PrimaryAction(
-                      connecting ? '连接中…' : '连接并查看表',
-                      Icons.arrow_forward_rounded,
-                      loading: connecting,
-                      onTap: busy ? null : _connect,
-                    ),
-                    gap,
-                    Text(
-                      '请在内网或 VPN 下使用只读账号',
-                      textAlign: TextAlign.center,
-                      style: context.type.bodySmall,
-                    ),
+                    if (error != null) ...[gap, ErrorNote(error!)],
+                    const SizedBox(height: 24),
+                    if (context.largeText) ...[
+                      testButton,
+                      gap,
+                      saveButton,
+                    ] else
+                      Row(
+                        children: [
+                          Expanded(flex: 2, child: testButton),
+                          const SizedBox(width: 12),
+                          Expanded(flex: 3, child: saveButton),
+                        ],
+                      ),
                   ],
                 ),
               ),
@@ -597,56 +503,6 @@ class _ConnectPageState extends State<ConnectPage> {
       ),
     );
   }
-}
-
-class _Brand extends StatelessWidget {
-  const _Brand();
-  @override
-  Widget build(BuildContext context) => ForestBanner(
-    padding: const EdgeInsets.fromLTRB(22, 15, 18, 15),
-    child: Row(
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text.rich(
-                  TextSpan(
-                    text: 'Pocket',
-                    children: [
-                      TextSpan(
-                        text: 'DB',
-                        style: TextStyle(color: brass),
-                      ),
-                    ],
-                  ),
-                  style: TextStyle(
-                    color: ivory,
-                    fontSize: 32,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -1.2,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 6),
-              const Text(
-                '移动数据库客户端',
-                style: TextStyle(
-                  color: Color(0xffc9dfd4),
-                  letterSpacing: 2,
-                  fontSize: 13,
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(width: 10),
-        const FrogMark(size: 84),
-      ],
-    ),
-  );
 }
 
 class _EngineBar extends StatelessWidget {
@@ -666,9 +522,9 @@ class _EngineBar extends StatelessWidget {
         selected: active,
         button: true,
         child: Material(
-          color: active ? context.panel : Colors.transparent,
+          color: active ? const Color(0xff0f735b) : Colors.transparent,
           shadowColor: const Color(0x35113b28),
-          elevation: active ? 3 : 0,
+          elevation: 0,
           borderRadius: BorderRadius.circular(11),
           child: InkWell(
             borderRadius: BorderRadius.circular(11),
@@ -683,7 +539,7 @@ class _EngineBar extends StatelessWidget {
                 style: TextStyle(
                   fontSize: 14,
                   fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                  color: active ? context.colors.primary : context.subtle,
+                  color: active ? Colors.white : context.subtle,
                 ),
               ),
             ),
@@ -694,7 +550,8 @@ class _EngineBar extends StatelessWidget {
 
     return Container(
       decoration: BoxDecoration(
-        color: context.colors.surfaceContainer,
+        color: context.panel,
+        border: Border.all(color: context.line),
         borderRadius: BorderRadius.circular(14),
       ),
       padding: const EdgeInsets.all(4),

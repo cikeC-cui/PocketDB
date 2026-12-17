@@ -1,7 +1,7 @@
 name: pocketdb
 description: Android SQL browser for MySQL, MariaDB and PostgreSQL.
 publish_to: none
-version: 0.3.0+3
+version: 0.4.0+4
 
 environment:
   sdk: ^3.11.0
@@ -15,6 +15,7 @@ dependencies:
   mysql_dart: 4.0.1
   postgres: 3.7.2
   shared_preferences: ^2.5.4
+  simple_icons: 16.23.0
 
 dev_dependencies:
   flutter_test:

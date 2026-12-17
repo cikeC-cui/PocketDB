@@ -59,16 +59,31 @@ void main() {
     },
   );
 
-  test('removal and eviction erase the associated secure entries', () async {
+  test(
+    'old profiles and encrypted keys survive aliases and default changes',
+    () async {
+      await store.remember(p, secret: synthetic);
+      final named = p.copy(alias: '销售库', pinned: true);
+      await store.remember(named, secret: synthetic, replaces: p);
+      expect(named.identity, p.encode());
+      expect(await store.passwordFor(named, named) == synthetic, isTrue);
+      await store.remember(p.atDatabase('reports').copy(pinned: true));
+      final profiles = await store.load();
+      expect(profiles.singleWhere((e) => e.pinned).database, 'reports');
+      expect(profiles.last.title, '销售库');
+      expect(await store.hasPassword(profiles.last), isTrue);
+      await store.remove(profiles.last);
+      expect(await store.hasPassword(named), isFalse);
+    },
+  );
+
+  test('saved profiles are not evicted after ten recent connections', () async {
     await store.remember(p, secret: synthetic);
-    for (var i = 0; i < ConnectionHistory.limit; i++) {
-      await store.remember(p.atDatabase('sample$i'), secret: synthetic);
+    for (var i = 0; i < 11; i++) {
+      await store.remember(p.atDatabase('db$i'));
     }
-    final current = await store.load();
-    expect(current, hasLength(ConnectionHistory.limit));
-    expect(await store.hasPassword(p), isFalse);
-    await store.remove(current.first);
-    expect(await store.hasPassword(current.first), isFalse);
-    expect(await store.hasPassword(current.last), isTrue);
+    expect(await store.load(), hasLength(12));
+    expect(await store.hasPassword(p), isTrue);
+    expect((await store.touch(p)).first.identity, p.identity);
   });
 }

@@ -2,13 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'connect.dart';
+import 'connections.dart';
 import 'design.dart';
 
 void main() => runApp(const PocketDB());
 
 class PocketDB extends StatefulWidget {
-  const PocketDB({super.key, this.home = const ConnectPage()});
+  const PocketDB({super.key, this.home = const ConnectionsPage()});
   final Widget home;
 
   @override
@@ -16,7 +16,7 @@ class PocketDB extends StatefulWidget {
 }
 
 class _PocketDBState extends State<PocketDB> {
-  ThemeMode mode = ThemeMode.system;
+  ThemeMode mode = ThemeMode.dark;
   static const key = 'themeMode';
   bool chosen = false;
 
@@ -36,7 +36,7 @@ class _PocketDBState extends State<PocketDB> {
         );
       }
     } on Exception {
-      // Use the system preference if local preferences are unavailable.
+      // Keep the initial theme if local preferences are unavailable.
     }
   }
 
