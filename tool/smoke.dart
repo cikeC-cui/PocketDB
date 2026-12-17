@@ -20,6 +20,17 @@ Future<void> main() async {
     tls: env['DB_TLS'] != 'off',
   );
   final db = Database(profile, env['DB_PASSWORD'] ?? '');
+  final available = await db.atDatabase('').databases();
+  check(
+    available.names.contains(profile.database),
+    'list databases without a name',
+  );
+  check(
+    profile.isPostgres ? available.current != null : available.current == null,
+    'detect the initial database',
+  );
+  final selectedDb = await db.atDatabase(profile.database).databases();
+  check(selectedDb.current == profile.database, 'selected database');
   final tables = await db.tables();
   final table = tables.singleWhere(
     (t) =>

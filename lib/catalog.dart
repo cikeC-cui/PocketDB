@@ -2,14 +2,22 @@ import 'package:flutter/material.dart';
 
 import 'components.dart';
 import 'database.dart';
+import 'database_picker.dart';
+import 'profile.dart';
 import 'design.dart';
 import 'editor.dart';
 import 'queries.dart';
 import 'results.dart';
 
 class CatalogPage extends StatefulWidget {
-  const CatalogPage({super.key, required this.db, required this.initial});
+  const CatalogPage({
+    super.key,
+    required this.db,
+    required this.initial,
+    this.onSelected,
+  });
   final Browser db;
+  final Future<void> Function(Profile p)? onSelected;
   final List<TableRef> initial;
 
   @override
@@ -19,6 +27,8 @@ class CatalogPage extends StatefulWidget {
 enum _Kind { all, table, view }
 
 class _CatalogPageState extends State<CatalogPage> {
+  late Browser db = widget.db;
+  bool switching = false;
   late Future<List<TableRef>> catalog = Future.value(widget.initial);
   final search = TextEditingController();
   String filter = '';
@@ -30,10 +40,39 @@ class _CatalogPageState extends State<CatalogPage> {
     super.dispose();
   }
 
-  void refresh() => setState(() => catalog = widget.db.tables());
+  void refresh() => setState(() => catalog = db.tables());
+
+  Future<void> switchDatabase() async {
+    if (switching) return;
+    FocusScope.of(context).unfocus();
+    final name = await chooseDatabase(context, db);
+    if (!mounted || name == null || name == db.profile.database) return;
+    setState(() => switching = true);
+    try {
+      final next = db.atDatabase(name);
+      final tables = await next.tables();
+      if (!mounted) return;
+      setState(() {
+        db = next;
+        search.clear();
+        filter = '';
+        kind = _Kind.all;
+        catalog = Future.value(tables);
+      });
+      await widget.onSelected?.call(next.profile);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(explain(e))));
+      }
+    } finally {
+      if (mounted) setState(() => switching = false);
+    }
+  }
 
   Widget banner(BuildContext context) {
-    final p = widget.db.profile;
+    final p = db.profile;
     final compact = MediaQuery.sizeOf(context).height < 460;
     return ForestBanner(
       padding: EdgeInsets.fromLTRB(16, compact ? 6 : 16, 8, compact ? 6 : 16),
@@ -42,8 +81,10 @@ class _CatalogPageState extends State<CatalogPage> {
         children: [
           Row(
             children: [
-              const FrogMark(size: 42),
-              const SizedBox(width: 12),
+              if (!context.largeText) ...[
+                const FrogMark(size: 42),
+                const SizedBox(width: 12),
+              ],
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -65,11 +106,16 @@ class _CatalogPageState extends State<CatalogPage> {
                   ],
                 ),
               ),
+              IconButton(
+                tooltip: '切换数据库',
+                onPressed: switching ? null : switchDatabase,
+                icon: const Icon(Icons.swap_horiz_rounded, color: brass),
+              ),
               if (compact)
                 IconButton(
                   tooltip: 'SQL 查询',
                   icon: const Icon(Icons.terminal_rounded, color: brass),
-                  onPressed: () => openEditor(context, widget.db),
+                  onPressed: () => openEditor(context, db),
                 ),
               IconButton(
                 tooltip: '刷新表列表',
@@ -184,7 +230,7 @@ class _CatalogPageState extends State<CatalogPage> {
                       child: Text('数据目录', style: context.type.titleLarge),
                     ),
                     TextButton.icon(
-                      onPressed: () => openEditor(context, widget.db),
+                      onPressed: () => openEditor(context, db),
                       icon: const Icon(Icons.terminal_rounded, size: 20),
                       label: const Text('SQL 查询'),
                     ),
@@ -264,7 +310,7 @@ class _CatalogPageState extends State<CatalogPage> {
                     Navigator.push(
                       context,
                       MaterialPageRoute<void>(
-                        builder: (_) => _TablePage(db: widget.db, table: t),
+                        builder: (_) => _TablePage(db: db, table: t),
                       ),
                     );
                   },
@@ -285,7 +331,11 @@ class _CatalogPageState extends State<CatalogPage> {
         child: Container(
           constraints: const BoxConstraints(maxWidth: 800),
           padding: const EdgeInsets.fromLTRB(18, 16, 18, 0),
-          child: DataView(future: catalog, retry: refresh, builder: list),
+          child: switching
+              ? const Center(
+                  child: CircularProgressIndicator(semanticsLabel: '正在切换数据库'),
+                )
+              : DataView(future: catalog, retry: refresh, builder: list),
         ),
       ),
     ),

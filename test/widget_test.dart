@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:pocketdb/catalog.dart';
 import 'package:pocketdb/connect.dart';
 import 'package:pocketdb/database.dart';
 import 'package:pocketdb/editor.dart';
+import 'package:pocketdb/history.dart';
 import 'package:pocketdb/main.dart';
 import 'package:pocketdb/profile.dart';
 import 'package:pocketdb/queries.dart';
@@ -13,6 +15,16 @@ class Sample implements Browser {
   @override
   final Profile profile;
   Sample(this.profile);
+
+  @override
+  Sample atDatabase(String name) => Sample(profile.atDatabase(name));
+
+  @override
+  Future<DatabaseList> databases() async => DatabaseList(const [
+    'shop',
+    'warehouse',
+    'analytics',
+  ], profile.database.isEmpty ? null : profile.database);
 
   @override
   Future<List<TableRef>> tables() async => const [
@@ -70,7 +82,10 @@ Future<void> tap(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
-  setUp(() => SharedPreferences.setMockInitialValues({}));
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+  });
 
   testWidgets('requires a host, switches port and validates range', (
     tester,
@@ -78,7 +93,8 @@ void main() {
     await tester.pumpWidget(const PocketDB());
     await tester.pumpAndSettle();
     await tap(tester, find.text('连接并查看表'));
-    expect(find.text('请填写数据库名'), findsOneWidget);
+    expect(find.text('请填写主机地址'), findsOneWidget);
+    expect(find.text('请填写数据库名'), findsNothing);
     await tap(tester, find.text('MySQL'));
     await tap(tester, find.text('PostgreSQL').last);
     expect(find.text('5432'), findsOneWidget);
@@ -107,7 +123,7 @@ void main() {
           entry.value,
         );
       }
-      await tap(tester, find.text('记住连接信息，不保存密码'));
+
       await tap(tester, find.text('连接并查看表'));
       expect(find.text('customers'), findsOneWidget);
       await tester.enterText(find.byType(TextField), 'ORD');
@@ -221,6 +237,121 @@ void main() {
     expect(find.text('请填写主机地址'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'restore the last profile and reuse a secret without revealing it',
+    (tester) async {
+      final protectedValue = UniqueKey().toString();
+      bool matched = false;
+      Widget app() => PocketDB(
+        home: ConnectPage(
+          open: (profile, secret) {
+            matched = secret == protectedValue;
+            return Sample(profile);
+          },
+        ),
+      );
+      await tester.pumpWidget(app());
+      await tester.pumpAndSettle();
+      for (final e in {
+        '主机地址': example.host,
+        '用户名': example.user,
+        '数据库名': example.database,
+        '密码': protectedValue,
+      }.entries) {
+        await tester.enterText(
+          find.widgetWithText(TextFormField, e.key),
+          e.value,
+        );
+      }
+      await tap(tester, find.text('记住密码'));
+      await tap(tester, find.text('连接并查看表'));
+      expect(find.text('orders'), findsOneWidget);
+      expect(matched, isTrue);
+      matched = false;
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(app());
+      await tester.pumpAndSettle();
+      expect(find.text('已加密保存'), findsOneWidget);
+      expect(find.text(example.host), findsOneWidget);
+      expect(find.text(example.database), findsOneWidget);
+      final input = tester.widget<TextFormField>(
+        find.widgetWithText(TextFormField, '密码'),
+      );
+      expect(input.controller!.text.isEmpty, isTrue);
+      await tap(tester, find.text('连接并查看表'));
+      expect(matched, isTrue);
+      await tap(tester, find.byTooltip('断开连接'));
+      await tap(tester, find.text('记住密码'));
+      expect(find.text('已加密保存'), findsNothing);
+      final history = ConnectionHistory();
+      expect(await history.hasPassword((await history.load()).first), isFalse);
+    },
+  );
+
+  testWidgets(
+    'changing the connection cannot silently send a remembered password',
+    (tester) async {
+      final store = ConnectionHistory();
+      await store.remember(example, secret: UniqueKey().toString());
+      bool? empty;
+      await tester.pumpWidget(
+        PocketDB(
+          home: ConnectPage(
+            open: (p, s) {
+              empty = s.isEmpty;
+              return Sample(p);
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('已加密保存'), findsOneWidget);
+      await tester.enterText(
+        find.widgetWithText(TextFormField, '主机地址'),
+        'another.example.org',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('已加密保存'), findsNothing);
+      await tap(tester, find.text('连接并查看表'));
+      expect(empty, isTrue);
+      expect(await store.hasPassword(example), isTrue);
+    },
+  );
+
+  testWidgets(
+    'blank database opens picker and switching remembers the choice',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        PocketDB(home: ConnectPage(open: (p, _) => Sample(p))),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextFormField, '主机地址'),
+        example.host,
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, '用户名'),
+        example.user,
+      );
+      await tap(tester, find.text('连接并查看表'));
+      expect(find.text('初始库 · 未指定'), findsOneWidget);
+      await tester.enterText(find.byType(TextField).last, 'WARE');
+      await tester.pumpAndSettle();
+      expect(find.text('analytics'), findsNothing);
+      await tap(tester, find.text('warehouse'));
+      await tap(tester, find.byTooltip('切换数据库'));
+      expect(find.text('当前库 · warehouse'), findsOneWidget);
+      await tap(tester, find.text('analytics'));
+      expect(find.text('analytics'), findsOneWidget);
+      await tap(tester, find.byTooltip('断开连接'));
+      expect(find.text('analytics'), findsOneWidget);
+      expect((await ConnectionHistory().load()).first.database, 'analytics');
+    },
+  );
 
   testWidgets('landscape with larger text and dark mode', (tester) async {
     tester.view.physicalSize = const Size(740, 360);

@@ -12,6 +12,8 @@ import 'queries.dart';
 
 abstract interface class Browser {
   Profile get profile;
+  Future<DatabaseList> databases();
+  Browser atDatabase(String name);
   Future<List<TableRef>> tables();
   Future<List<FieldInfo>> describe(TableRef table);
   Future<Grid> browse(TableRef table, List<FieldInfo> fields, int page);
@@ -38,6 +40,34 @@ class Database implements Browser {
   final Profile profile;
   final String _password;
   final SqlBuilder _sql;
+
+  @override
+  Database atDatabase(String name) =>
+      Database(profile.atDatabase(name), _password);
+
+  @override
+  Future<DatabaseList> databases() async {
+    final grid = await _read(
+      profile.isPostgres
+          ? '''
+SELECT datname, CASE WHEN datname = current_database() THEN 1 ELSE 0 END
+FROM pg_catalog.pg_database
+WHERE datallowconn AND NOT datistemplate AND has_database_privilege(oid, 'CONNECT')
+ORDER BY datname'''
+          : '''
+SELECT schema_name, CASE WHEN schema_name = DATABASE() THEN 1 ELSE 0 END
+FROM information_schema.schemata
+ORDER BY schema_name''',
+    );
+    final names = <String>[];
+    String? current;
+    for (final row in grid.rows) {
+      final name = row.first!;
+      names.add(name);
+      if (row[1] == '1') current = name;
+    }
+    return DatabaseList(names, current);
+  }
 
   @override
   Future<List<TableRef>> tables() async {
@@ -103,11 +133,11 @@ class Database implements Browser {
   }
 
   Future<Grid> _postgres(String sql, List<String>? params) async {
-    final db = await pg.Connection.open(
+    Future<pg.Connection> connect(String name) => pg.Connection.open(
       pg.Endpoint(
         host: profile.host,
         port: profile.port,
-        database: profile.database,
+        database: name,
         username: profile.user,
         password: _password,
       ),
@@ -117,6 +147,22 @@ class Database implements Browser {
         queryTimeout: _queryTimeout,
       ),
     );
+    Future<pg.Connection> initialDatabase() async {
+      try {
+        return await connect(profile.user);
+      } on pg.ServerException catch (e) {
+        // Retry only a missing/inaccessible initial database, never bad credentials.
+        if (profile.user == 'postgres' ||
+            !const {'3D000', '42501'}.contains(e.code)) {
+          rethrow;
+        }
+        return connect('postgres');
+      }
+    }
+
+    final db = await (profile.database.isEmpty
+        ? initialDatabase()
+        : connect(profile.database));
     try {
       await db.execute('BEGIN READ ONLY');
       await db.execute("SET LOCAL statement_timeout = '20s'");
@@ -135,7 +181,7 @@ class Database implements Browser {
     final db = await MySQLConnection.createConnection(
       host: profile.host,
       port: profile.port,
-      databaseName: profile.database,
+      databaseName: profile.database.isEmpty ? null : profile.database,
       userName: profile.user,
       password: _password,
       secure: profile.tls,

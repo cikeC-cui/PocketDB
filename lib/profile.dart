@@ -30,6 +30,22 @@ class Profile {
   bool get isPostgres => engine == Engine.postgres;
   String get address => '$host:$port';
 
+  Profile atDatabase(String name) => Profile(
+    engine: engine,
+    host: host,
+    port: port,
+    database: name,
+    user: user,
+    tls: tls,
+  );
+
+  bool sameServer(Profile other) =>
+      engine == other.engine &&
+      host == other.host &&
+      port == other.port &&
+      user == other.user &&
+      tls == other.tls;
+
   String encode() => jsonEncode({
     'engine': engine.name,
     'host': host,

@@ -2,6 +2,12 @@ import 'profile.dart';
 
 const pageSize = 50;
 
+class DatabaseList {
+  const DatabaseList(this.names, this.current);
+  final List<String> names;
+  final String? current;
+}
+
 class TableRef {
   const TableRef(this.schema, this.name, {this.view = false});
   final String schema;

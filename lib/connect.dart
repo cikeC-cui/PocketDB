@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import 'catalog.dart';
 import 'components.dart';
 import 'database.dart';
 import 'design.dart';
+import 'database_picker.dart';
+import 'history.dart';
 import 'profile.dart';
 
 class ConnectPage extends StatefulWidget {
@@ -24,10 +25,12 @@ class _ConnectPageState extends State<ConnectPage> {
   final user = TextEditingController();
   final password = TextEditingController();
   Engine engine = Engine.mysql;
-  bool tls = true, obscure = true, saving = false, busy = false;
+  bool tls = true, obscure = true, saving = true, busy = true;
+  bool rememberPassword = false;
+  Profile? storedFor;
+  final store = ConnectionHistory();
   String? error;
   List<Profile> history = [];
-  static const key = 'profiles';
 
   @override
   void initState() {
@@ -37,43 +40,25 @@ class _ConnectPageState extends State<ConnectPage> {
 
   Future<void> _restore() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final entries = prefs.getStringList(key) ?? [];
-      if (mounted) {
-        setState(
-          () => history = entries
-              .map(Profile.decode)
-              .whereType<Profile>()
-              .toList(),
-        );
-      }
-    } on Exception {
-      if (mounted) setState(() => error = '无法加载本机记录，可以手动连接');
+      history = await store.load();
+      if (mounted && history.isNotEmpty) await _fill(history.first);
+    } catch (_) {
+      error = '无法加载最近连接，可以手动填写';
+    } finally {
+      if (mounted) setState(() => busy = false);
     }
   }
 
-  Future<void> _persist(List<Profile> list) async {
+  Future<void> _fill(Profile p) async {
+    setState(() => busy = true);
+    var hasSecret = false;
+    String? warning;
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final ok = await prefs.setStringList(
-        key,
-        list.map((p) => p.encode()).toList(),
-      );
-      if (ok) {
-        if (mounted) setState(() => history = list);
-        return;
-      }
-    } on Exception {
-      // A storage failure should not prevent a successful network connection.
+      hasSecret = await store.hasPassword(p);
+    } catch (_) {
+      warning = '无法访问安全存储，请手动输入密码';
     }
-    if (mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('无法更新本机连接记录')));
-    }
-  }
-
-  void _fill(Profile p) {
+    if (!mounted) return;
     form.currentState?.reset();
     setState(() {
       engine = p.engine;
@@ -84,9 +69,64 @@ class _ConnectPageState extends State<ConnectPage> {
       password.clear();
       tls = p.tls;
       obscure = true;
-      error = null;
+      error = warning;
       saving = true;
+      storedFor = hasSecret ? p : null;
+      rememberPassword = hasSecret;
+      busy = false;
     });
+  }
+
+  void _unlink() {
+    storedFor = null;
+    rememberPassword = false;
+  }
+
+  Future<void> _memory(bool saveConnection, bool saveSecret) async {
+    final linked = storedFor;
+    if (linked != null && !saveSecret) {
+      setState(() => busy = true);
+      try {
+        await store.forgetPassword(linked);
+      } catch (_) {
+        if (mounted) {
+          setState(() {
+            error = '未能清除已存密码，请重试';
+            busy = false;
+          });
+        }
+        return;
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      if (!saveSecret) _unlink();
+      saving = saveConnection;
+      rememberPassword = saveSecret;
+      busy = false;
+    });
+  }
+
+  Future<void> _record(Profile p, String secret) async {
+    if (!mounted) return;
+    database.text = p.database;
+    if (!saving) return;
+    final keep = rememberPassword && secret.isNotEmpty;
+    try {
+      history = await store.remember(p, secret: keep ? secret : null);
+      if (mounted) {
+        setState(() {
+          storedFor = keep ? p : null;
+          rememberPassword = keep;
+        });
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(_unlink);
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('连接成功，但保存失败。请检查本机安全存储。')));
+    }
   }
 
   @override
@@ -97,7 +137,7 @@ class _ConnectPageState extends State<ConnectPage> {
     super.dispose();
   }
 
-  Future<void> _connect() async {
+  Future<void> _connect({bool pickOnly = false}) async {
     if (busy) return;
     final invalid = form.currentState!.validateGranularly();
     if (invalid.isNotEmpty) {
@@ -119,22 +159,45 @@ class _ConnectPageState extends State<ConnectPage> {
       obscure = true;
     });
     try {
-      final db = widget.open(p, password.text);
+      var secret = password.text;
+      final linked = storedFor;
+      if (linked != null && secret.isEmpty) {
+        String? saved;
+        try {
+          saved = await store.passwordFor(linked, p);
+        } catch (_) {
+          saved = null;
+        }
+        if (!mounted) return;
+        if (saved == null) {
+          setState(() {
+            _unlink();
+            error = '已存密码不可用，请重新输入';
+          });
+          return;
+        }
+        secret = saved;
+      }
+      var db = widget.open(p, secret);
+      if (pickOnly || p.database.isEmpty) {
+        final name = await chooseDatabase(context, db);
+        if (!mounted || name == null) return;
+        database.text = name;
+        if (pickOnly) return;
+        db = db.atDatabase(name);
+      }
       final tables = await db.tables();
       if (!mounted) return;
       password.clear();
-      if (saving) {
-        await _persist(
-          [
-            p,
-            ...history.where((h) => h.encode() != p.encode()),
-          ].take(10).toList(),
-        );
-      }
+      await _record(db.profile, secret);
       if (!mounted) return;
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
-          builder: (_) => CatalogPage(db: db, initial: tables),
+          builder: (_) => CatalogPage(
+            db: db,
+            initial: tables,
+            onSelected: (profile) => _record(profile, secret),
+          ),
         ),
       );
     } catch (e) {
@@ -150,6 +213,7 @@ class _ConnectPageState extends State<ConnectPage> {
       if (port.text.isEmpty || port.text == engine.port.toString()) {
         port.text = next.port.toString();
       }
+      _unlink();
       engine = next;
       error = null;
     });
@@ -157,7 +221,7 @@ class _ConnectPageState extends State<ConnectPage> {
 
   Future<void> recent() async {
     FocusScope.of(context).unfocus();
-    await showModalBottomSheet<void>(
+    final picked = await showModalBottomSheet<Profile>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
@@ -191,17 +255,27 @@ class _ConnectPageState extends State<ConnectPage> {
                           p.tls ? Icons.lock_outline : Icons.lock_open_outlined,
                           color: context.colors.primary,
                         ),
-                        onTap: () {
-                          _fill(p);
-                          Navigator.pop(sheet);
-                        },
+                        onTap: () => Navigator.pop(sheet, p),
                         trailing: IconButton(
                           tooltip: '移除记录',
                           icon: const Icon(Icons.close_rounded),
                           onPressed: () async {
-                            await _persist(
-                              history.where((e) => e != p).toList(),
-                            );
+                            try {
+                              final list = await store.remove(p);
+                              if (!mounted) return;
+                              setState(() {
+                                history = list;
+                                if (storedFor?.encode() == p.encode()) {
+                                  _unlink();
+                                }
+                              });
+                            } catch (_) {
+                              if (mounted) {
+                                setState(() => error = '未能移除连接和密码，请重试');
+                              }
+                              if (sheet.mounted) Navigator.pop(sheet);
+                              return;
+                            }
                             if (!sheet.mounted) return;
                             if (history.isEmpty) {
                               Navigator.pop(sheet);
@@ -217,6 +291,28 @@ class _ConnectPageState extends State<ConnectPage> {
             ),
           ),
         ),
+      ),
+    );
+    if (picked != null && mounted) await _fill(picked);
+  }
+
+  Widget _memoryCheck(String label, bool value, ValueChanged<bool> change) {
+    return InkWell(
+      onTap: busy ? null : () => change(!value),
+      borderRadius: BorderRadius.circular(10),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Checkbox(
+            value: value,
+            onChanged: busy ? null : (v) => change(v!),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(5),
+            ),
+          ),
+          Flexible(child: Text(label, style: context.type.bodyMedium)),
+          const SizedBox(width: 10),
+        ],
       ),
     );
   }
@@ -235,6 +331,11 @@ class _ConnectPageState extends State<ConnectPage> {
       padding: const EdgeInsets.fromLTRB(16, 4, 4, 4),
       child: TextFormField(
         controller: controller,
+        onChanged: (s) {
+          if (storedFor != null && controller != database && !secret) {
+            setState(_unlink);
+          }
+        },
         enabled: !busy,
         keyboardType: number
             ? TextInputType.number
@@ -285,7 +386,13 @@ class _ConnectPageState extends State<ConnectPage> {
               ],
             ],
           ),
-          suffixIcon: !secret
+          suffixIcon: controller == database
+              ? IconButton(
+                  tooltip: '选择数据库',
+                  icon: const Icon(Icons.expand_more_rounded),
+                  onPressed: busy ? null : () => _connect(pickOnly: true),
+                )
+              : !secret
               ? null
               : IconButton(
                   tooltip: obscure ? '显示密码' : '隐藏密码',
@@ -301,7 +408,7 @@ class _ConnectPageState extends State<ConnectPage> {
                 ),
         ),
         validator: (s) {
-          if (secret) return null;
+          if (secret || controller == database) return null;
           final value = s?.trim() ?? '';
           if (value.isEmpty) return '请填写$label';
           if (number && (int.parse(value) < 1 || int.parse(value) > 65535)) {
@@ -319,6 +426,7 @@ class _ConnectPageState extends State<ConnectPage> {
 
   @override
   Widget build(BuildContext context) {
+    final connecting = busy && ModalRoute.isCurrentOf(context) == true;
     const line = Divider(indent: 46, endIndent: 16);
     const gap = SizedBox(height: 16);
     return Scaffold(
@@ -385,7 +493,7 @@ class _ConnectPageState extends State<ConnectPage> {
                             database,
                             '数据库名',
                             Icons.storage_rounded,
-                            hint: '请输入库名',
+                            hint: '留空可选库',
                           ),
                           line,
                           _input(
@@ -399,7 +507,7 @@ class _ConnectPageState extends State<ConnectPage> {
                             password,
                             '密码',
                             Icons.key_rounded,
-                            hint: '请输入密码',
+                            hint: storedFor == null ? '请输入密码' : '已加密保存',
                             secret: true,
                           ),
                         ],
@@ -436,31 +544,42 @@ class _ConnectPageState extends State<ConnectPage> {
                           ),
                         ),
                         value: tls,
-                        onChanged: busy ? null : (v) => setState(() => tls = v),
+                        onChanged: busy
+                            ? null
+                            : (v) => setState(() {
+                                tls = v;
+                                _unlink();
+                              }),
                       ),
                     ),
-                    CheckboxListTile(
-                      controlAffinity: ListTileControlAffinity.leading,
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(
-                        '记住连接信息，不保存密码',
-                        style: context.type.bodyMedium?.copyWith(
-                          color: context.subtle,
+                    Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      children: [
+                        _memoryCheck(
+                          '记住连接',
+                          saving,
+                          (v) => _memory(v, v && rememberPassword),
+                        ),
+                        _memoryCheck(
+                          '记住密码',
+                          rememberPassword,
+                          (v) => _memory(v || saving, v),
+                        ),
+                      ],
+                    ),
+                    if (rememberPassword)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Text(
+                          '密码在本机加密保存。能解锁手机的人也能使用此连接。',
+                          style: context.type.bodySmall,
                         ),
                       ),
-                      checkboxShape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(5),
-                      ),
-                      value: saving,
-                      onChanged: busy
-                          ? null
-                          : (v) => setState(() => saving = v!),
-                    ),
                     if (error != null) ...[ErrorNote(error!), gap],
                     PrimaryAction(
-                      busy ? '连接中…' : '连接并查看表',
+                      connecting ? '连接中…' : '连接并查看表',
                       Icons.arrow_forward_rounded,
-                      loading: busy,
+                      loading: connecting,
                       onTap: busy ? null : _connect,
                     ),
                     gap,
