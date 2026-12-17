@@ -236,7 +236,7 @@ class _ConnectPageState extends State<ConnectPage> {
         textInputAction: controller == database
             ? TextInputAction.done
             : TextInputAction.next,
-        enableSuggestions: false,
+        enableSuggestions: controller == alias,
         autocorrect: false,
         obscureText: secret && obscure,
         enableIMEPersonalizedLearning: !secret,

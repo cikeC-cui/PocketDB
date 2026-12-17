@@ -92,6 +92,75 @@ void main() {
     await tap(tester, find.text('新建连接'));
   }
 
+  Future<void> typeChinese(WidgetTester tester, Finder field) async {
+    await tester.ensureVisible(field);
+    await tester.showKeyboard(field);
+    await tester.pump();
+    // Android IMEs may disable Chinese when the client requests no suggestions.
+    expect(tester.testTextInput.setClientArgs!['enableSuggestions'], isTrue);
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: 'dingdan',
+        selection: TextSelection.collapsed(offset: 7),
+        composing: TextRange(start: 0, end: 7),
+      ),
+    );
+    await tester.pump();
+    final input = tester.widget<EditableText>(
+      find.descendant(of: field, matching: find.byType(EditableText)),
+    );
+    expect(input.controller.value.composing, const TextRange(start: 0, end: 7));
+    tester.testTextInput.enterText('订单');
+    await tester.pump();
+    expect(input.controller.text, '订单');
+    expect(input.controller.value.composing, TextRange.empty);
+  }
+
+  testWidgets(
+    'Chinese IME works for new and edited aliases but stays private for passwords',
+    (tester) async {
+      await tester.pumpWidget(
+        PocketDB(home: ConnectionsPage(open: (p, _) => Sample(p))),
+      );
+      await newProfile(tester);
+      final alias = find.widgetWithText(TextFormField, '连接名称');
+      await typeChinese(tester, alias);
+      await tester.showKeyboard(find.widgetWithText(TextFormField, '密码'));
+      await tester.pump();
+      final args = tester.testTextInput.setClientArgs!;
+      expect(args['enableSuggestions'], isFalse);
+      expect(args['obscureText'], isTrue);
+      expect(args['enableIMEPersonalizedLearning'], isFalse);
+      for (final e in {
+        '主机地址': example.host,
+        '用户名': example.user,
+        '数据库名': 'orders',
+      }.entries) {
+        await tester.enterText(
+          find.widgetWithText(TextFormField, e.key),
+          e.value,
+        );
+      }
+      await tap(tester, find.text('保存并连接'));
+      await tap(tester, find.byTooltip('返回我的连接'));
+      expect((await ConnectionHistory().load()).single.alias, '订单');
+      await tap(tester, find.byTooltip('管理 订单'));
+      await tap(tester, find.text('编辑连接'));
+      await typeChinese(tester, alias);
+    },
+  );
+
+  testWidgets('Chinese IME can search saved connection names', (tester) async {
+    final store = ConnectionHistory();
+    await store.remember(example.copy(alias: '订单生产库'));
+    await store.remember(example.atDatabase('stock').copy(alias: '库存管理库'));
+    await tester.pumpWidget(const PocketDB());
+    await tester.pumpAndSettle();
+    await typeChinese(tester, find.byType(TextField));
+    expect(find.text('订单生产库'), findsOneWidget);
+    expect(find.text('库存管理库'), findsNothing);
+  });
+
   testWidgets('requires a host, switches port and validates range', (
     tester,
   ) async {

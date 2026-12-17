@@ -534,7 +534,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
           TextField(
             controller: search,
             autocorrect: false,
-            enableSuggestions: false,
+            enableSuggestions: true,
             onChanged: (s) => setState(() => filter = s.trim().toLowerCase()),
             decoration: InputDecoration(
               hintText: '搜索连接',
