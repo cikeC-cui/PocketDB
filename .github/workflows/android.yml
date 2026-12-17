@@ -1,0 +1,52 @@
+name: Android
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Flutter
+        run: |
+          git clone --depth 1 --branch 3.41.9 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = "00b0c91f06209d9e4a41f71b7a512d6eb3b9c694"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Check and test
+        run: |
+          flutter --disable-analytics
+          flutter pub get --enforce-lockfile
+          dart format --output=none --set-exit-if-changed lib test tool
+          flutter analyze --no-pub
+          flutter test --no-pub
+      - name: Build and verify test APK
+        run: |
+          flutter build apk --release --no-pub
+          cp build/app/outputs/flutter-apk/app-release.apk PocketDB.apk
+          tools="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
+          "$tools" verify --verbose PocketDB.apk
+          "$(dirname "$tools")/aapt" dump badging PocketDB.apk | grep -E "^package:|^sdkVersion|^targetSdkVersion|^uses-permission|^native-code"
+          sha256sum PocketDB.apk > PocketDB.apk.sha256
+          cat PocketDB.apk.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PocketDB-android
+          path: |
+            PocketDB.apk
+            PocketDB.apk.sha256
+          if-no-files-found: error
+          retention-days: 30
