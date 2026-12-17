@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'catalog.dart';
 import 'components.dart';
 import 'database.dart';
+import 'design.dart';
 import 'profile.dart';
 
 class ConnectPage extends StatefulWidget {
@@ -143,71 +144,183 @@ class _ConnectPageState extends State<ConnectPage> {
     }
   }
 
+  void choose(Engine next) {
+    if (busy || next == engine) return;
+    setState(() {
+      if (port.text.isEmpty || port.text == engine.port.toString()) {
+        port.text = next.port.toString();
+      }
+      engine = next;
+      error = null;
+    });
+  }
+
+  Future<void> recent() async {
+    FocusScope.of(context).unfocus();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (sheet) => StatefulBuilder(
+        builder: (context, update) => SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height * .72,
+            ),
+            child: ListView(
+              shrinkWrap: true,
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+              children: [
+                Text('最近连接', style: context.type.titleLarge),
+                const SizedBox(height: 16),
+                for (final p in history)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Panel(
+                      child: ListTile(
+                        contentPadding: const EdgeInsets.fromLTRB(16, 6, 4, 6),
+                        title: Text(
+                          p.database,
+                          style: context.type.titleMedium,
+                        ),
+                        subtitle: Text(
+                          '${p.engine.title} · ${p.user}@${p.address}',
+                          style: context.type.bodySmall,
+                        ),
+                        leading: Icon(
+                          p.tls ? Icons.lock_outline : Icons.lock_open_outlined,
+                          color: context.colors.primary,
+                        ),
+                        onTap: () {
+                          _fill(p);
+                          Navigator.pop(sheet);
+                        },
+                        trailing: IconButton(
+                          tooltip: '移除记录',
+                          icon: const Icon(Icons.close_rounded),
+                          onPressed: () async {
+                            await _persist(
+                              history.where((e) => e != p).toList(),
+                            );
+                            if (!sheet.mounted) return;
+                            if (history.isEmpty) {
+                              Navigator.pop(sheet);
+                            } else {
+                              update(() {});
+                            }
+                          },
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _input(
     TextEditingController controller,
     String label,
-    IconData? icon, {
+    IconData icon, {
     bool secret = false,
     bool number = false,
-    String? hint,
+    required String hint,
   }) {
-    return TextFormField(
-      controller: controller,
-      enabled: !busy,
-      keyboardType: number
-          ? TextInputType.number
-          : secret
-          ? TextInputType.visiblePassword
-          : TextInputType.text,
-      textInputAction: secret ? TextInputAction.done : TextInputAction.next,
-      enableSuggestions: false,
-      autocorrect: false,
-      obscureText: secret && obscure,
-      enableIMEPersonalizedLearning: !secret,
-      inputFormatters: number
-          ? [
-              FilteringTextInputFormatter.digitsOnly,
-              LengthLimitingTextInputFormatter(5),
-            ]
-          : null,
-      decoration: InputDecoration(
-        labelText: label,
-        hintText: hint,
-        prefixIcon: icon == null ? null : Icon(icon, size: 21),
-        suffixIcon: !secret
-            ? null
-            : IconButton(
-                tooltip: obscure ? '显示密码' : '隐藏密码',
-                onPressed: () => setState(() => obscure = !obscure),
-                icon: Icon(
-                  obscure
-                      ? Icons.visibility_outlined
-                      : Icons.visibility_off_outlined,
+    final large = context.largeText;
+    const none = InputBorder.none;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 4, 4),
+      child: TextFormField(
+        controller: controller,
+        enabled: !busy,
+        keyboardType: number
+            ? TextInputType.number
+            : secret
+            ? TextInputType.visiblePassword
+            : TextInputType.text,
+        textInputAction: secret ? TextInputAction.done : TextInputAction.next,
+        enableSuggestions: false,
+        autocorrect: false,
+        obscureText: secret && obscure,
+        enableIMEPersonalizedLearning: !secret,
+        inputFormatters: number
+            ? [
+                FilteringTextInputFormatter.digitsOnly,
+                LengthLimitingTextInputFormatter(5),
+              ]
+            : null,
+        style: context.type.bodyLarge?.copyWith(
+          fontSize: 15,
+          fontWeight: FontWeight.w500,
+        ),
+        decoration: InputDecoration(
+          filled: false,
+          labelText: large ? label : null,
+          hintText: hint,
+          hintStyle: TextStyle(color: context.subtle, fontSize: 14),
+          border: none,
+          enabledBorder: none,
+          focusedBorder: none,
+          disabledBorder: none,
+          errorBorder: none,
+          focusedErrorBorder: none,
+          contentPadding: EdgeInsets.symmetric(vertical: large ? 10 : 15),
+          prefixIconConstraints: BoxConstraints(minWidth: large ? 36 : 112),
+          prefixIcon: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, color: context.colors.primary, size: 20),
+              if (!large) ...[
+                const SizedBox(width: 10),
+                Text(
+                  label,
+                  style: context.type.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: context.colors.onSurface,
+                  ),
                 ),
-              ),
+              ],
+            ],
+          ),
+          suffixIcon: !secret
+              ? null
+              : IconButton(
+                  tooltip: obscure ? '显示密码' : '隐藏密码',
+                  onPressed: busy
+                      ? null
+                      : () => setState(() => obscure = !obscure),
+                  icon: Icon(
+                    obscure
+                        ? Icons.visibility_outlined
+                        : Icons.visibility_off_outlined,
+                    size: 20,
+                  ),
+                ),
+        ),
+        validator: (s) {
+          if (secret) return null;
+          final value = s?.trim() ?? '';
+          if (value.isEmpty) return '请填写$label';
+          if (number && (int.parse(value) < 1 || int.parse(value) > 65535)) {
+            return '1–65535';
+          }
+          if (controller == host && value.contains(RegExp(r'[\s/@]'))) {
+            return '请填写主机名或 IP';
+          }
+          return null;
+        },
+        onFieldSubmitted: secret ? (_) => _connect() : null,
       ),
-      validator: (s) {
-        if (secret) return null;
-        final value = s?.trim() ?? '';
-        if (value.isEmpty) return '请填写$label';
-        if (number && (int.parse(value) < 1 || int.parse(value) > 65535)) {
-          return '1–65535';
-        }
-        if (controller == host && value.contains(RegExp(r'[\s/@]'))) {
-          return '请填写主机名或 IP';
-        }
-        return null;
-      },
-      onFieldSubmitted: secret ? (_) => _connect() : null,
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
+    const line = Divider(indent: 46, endIndent: 16);
     const gap = SizedBox(height: 16);
-    final server = _input(host, '主机地址', Icons.dns_outlined, hint: 'IP 或域名');
-    final number = _input(port, '端口', null, number: true);
     return Scaffold(
       body: SafeArea(
         child: Align(
@@ -217,153 +330,144 @@ class _ConnectPageState extends State<ConnectPage> {
             child: Form(
               key: form,
               child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
+                padding: const EdgeInsets.fromLTRB(18, 16, 18, 24),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     const _Brand(),
-                    const SizedBox(height: 24),
-                    if (history.isNotEmpty) ...[
-                      const Text(
-                        '最近连接',
-                        style: TextStyle(fontWeight: FontWeight.bold),
-                      ),
-                      const SizedBox(height: 6),
-                      SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          children: [
-                            for (final p in history)
-                              Padding(
-                                padding: const EdgeInsets.only(right: 8),
-                                child: InputChip(
-                                  avatar: Icon(
-                                    p.tls
-                                        ? Icons.lock_outline
-                                        : Icons.lock_open_outlined,
-                                    size: 16,
-                                  ),
-                                  label: Text(
-                                    '${p.database} · ${p.user}@${p.address}',
-                                  ),
-                                  onPressed: busy ? null : () => _fill(p),
-                                  deleteButtonTooltipMessage: '移除记录',
-                                  onDeleted: busy
-                                      ? null
-                                      : () => _persist(
-                                          history.where((e) => e != p).toList(),
-                                        ),
-                                ),
-                              ),
-                          ],
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text('连接数据库', style: context.type.titleLarge),
                         ),
-                      ),
-                      gap,
-                    ],
-                    Text(
-                      '连接数据库',
-                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    gap,
-                    DropdownButtonFormField<Engine>(
-                      key: ValueKey(engine),
-                      initialValue: engine,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: '数据库类型',
-                        prefixIcon: Icon(Icons.layers_outlined),
-                      ),
-                      items: [
-                        for (final e in Engine.values)
-                          DropdownMenuItem(value: e, child: Text(e.title)),
+                        if (history.isNotEmpty && context.largeText)
+                          IconButton(
+                            tooltip: '最近连接',
+                            onPressed: busy ? null : recent,
+                            icon: const Icon(Icons.history_rounded),
+                          )
+                        else if (history.isNotEmpty)
+                          TextButton.icon(
+                            onPressed: busy ? null : recent,
+                            icon: const Icon(Icons.history_rounded, size: 19),
+                            label: const Text('最近连接'),
+                          ),
+                        const AppearanceMenu(),
                       ],
-                      onChanged: busy
-                          ? null
-                          : (e) => setState(() {
-                              if (e == null) return;
-                              if (port.text.isEmpty ||
-                                  port.text == engine.port.toString()) {
-                                port.text = e.port.toString();
-                              }
-                              engine = e;
-                              error = null;
-                            }),
+                    ),
+                    const SizedBox(height: 6),
+                    _EngineBar(
+                      selected: engine,
+                      choose: choose,
+                      enabled: !busy,
                     ),
                     gap,
-                    LayoutBuilder(
-                      builder: (context, bounds) =>
-                          bounds.maxWidth < 320 ||
-                              MediaQuery.textScalerOf(context).scale(16) > 19
-                          ? Column(children: [server, gap, number])
-                          : Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Expanded(child: server),
-                                const SizedBox(width: 12),
-                                SizedBox(width: 106, child: number),
-                              ],
-                            ),
-                    ),
-                    gap,
-                    _input(database, '数据库名', Icons.storage_rounded),
-                    gap,
-                    _input(user, '用户名', Icons.person_outline),
-                    gap,
-                    _input(password, '密码', Icons.key_outlined, secret: true),
-                    const SizedBox(height: 8),
-                    SwitchListTile.adaptive(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('TLS 加密'),
-                      subtitle: Text(
-                        tls ? '验证服务器证书与主机名' : '连接未加密，仅限可信内网或 VPN',
-                        style: TextStyle(
-                          color: tls ? colors.onSurfaceVariant : colors.error,
-                        ),
+                    Panel(
+                      child: Column(
+                        children: [
+                          _input(
+                            host,
+                            '主机地址',
+                            Icons.dns_outlined,
+                            hint: 'IP 地址或域名',
+                          ),
+                          line,
+                          _input(
+                            port,
+                            '端口',
+                            Icons.tag_rounded,
+                            hint: '端口号',
+                            number: true,
+                          ),
+                          line,
+                          _input(
+                            database,
+                            '数据库名',
+                            Icons.storage_rounded,
+                            hint: '请输入库名',
+                          ),
+                          line,
+                          _input(
+                            user,
+                            '用户名',
+                            Icons.person_outline_rounded,
+                            hint: '数据库账号',
+                          ),
+                          line,
+                          _input(
+                            password,
+                            '密码',
+                            Icons.key_rounded,
+                            hint: '请输入密码',
+                            secret: true,
+                          ),
+                        ],
                       ),
-                      value: tls,
-                      onChanged: busy ? null : (v) => setState(() => tls = v),
+                    ),
+                    gap,
+                    Panel(
+                      child: SwitchListTile.adaptive(
+                        contentPadding: const EdgeInsets.only(
+                          left: 16,
+                          right: 10,
+                          top: 2,
+                          bottom: 2,
+                        ),
+                        secondary: Icon(
+                          tls
+                              ? Icons.verified_user_outlined
+                              : Icons.gpp_maybe_outlined,
+                          color: tls
+                              ? context.colors.primary
+                              : context.colors.error,
+                          size: 21,
+                        ),
+                        title: Text(
+                          'TLS 加密',
+                          style: context.type.titleMedium?.copyWith(
+                            fontSize: 15,
+                          ),
+                        ),
+                        subtitle: Text(
+                          tls ? '验证服务器证书与主机名' : '连接未加密，仅限可信内网或 VPN',
+                          style: context.type.bodySmall?.copyWith(
+                            color: tls ? context.subtle : context.colors.error,
+                          ),
+                        ),
+                        value: tls,
+                        onChanged: busy ? null : (v) => setState(() => tls = v),
+                      ),
                     ),
                     CheckboxListTile(
-                      contentPadding: EdgeInsets.zero,
                       controlAffinity: ListTileControlAffinity.leading,
-                      title: const Text(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
                         '记住连接信息，不保存密码',
-                        style: TextStyle(fontSize: 14),
+                        style: context.type.bodyMedium?.copyWith(
+                          color: context.subtle,
+                        ),
+                      ),
+                      checkboxShape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(5),
                       ),
                       value: saving,
                       onChanged: busy
                           ? null
                           : (v) => setState(() => saving = v!),
                     ),
-                    if (error != null)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 10),
-                        child: Semantics(
-                          liveRegion: true,
-                          child: Text(
-                            error!,
-                            style: TextStyle(color: colors.error),
-                          ),
-                        ),
-                      ),
-                    const SizedBox(height: 8),
-                    FilledButton.icon(
-                      onPressed: busy ? null : _connect,
-                      icon: busy
-                          ? const SizedBox.square(
-                              dimension: 20,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.arrow_forward_rounded),
-                      label: Text(busy ? '连接中…' : '连接并查看表'),
+                    if (error != null) ...[ErrorNote(error!), gap],
+                    PrimaryAction(
+                      busy ? '连接中…' : '连接并查看表',
+                      Icons.arrow_forward_rounded,
+                      loading: busy,
+                      onTap: busy ? null : _connect,
                     ),
                     gap,
                     Text(
-                      '请使用只读账号。手机需能直接访问数据库。',
+                      '请在内网或 VPN 下使用只读账号',
                       textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.bodySmall,
+                      style: context.type.bodySmall,
                     ),
                   ],
                 ),
@@ -378,41 +482,119 @@ class _ConnectPageState extends State<ConnectPage> {
 
 class _Brand extends StatelessWidget {
   const _Brand();
-
   @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 22),
-    decoration: BoxDecoration(
-      borderRadius: BorderRadius.circular(22),
-      gradient: const LinearGradient(
-        colors: [Color(0xff102f37), Color(0xff07594e)],
-      ),
-    ),
-    child: const Row(
+  Widget build(BuildContext context) => ForestBanner(
+    padding: const EdgeInsets.fromLTRB(22, 15, 18, 15),
+    child: Row(
       children: [
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                'PocketDB',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w800,
-                  fontSize: 27,
-                  letterSpacing: -0.8,
+              const FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text.rich(
+                  TextSpan(
+                    text: 'Pocket',
+                    children: [
+                      TextSpan(
+                        text: 'DB',
+                        style: TextStyle(color: brass),
+                      ),
+                    ],
+                  ),
+                  style: TextStyle(
+                    color: ivory,
+                    fontSize: 32,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -1.2,
+                  ),
                 ),
               ),
-              SizedBox(height: 6),
-              Text(
-                '表浏览  /  SQL 查询',
-                style: TextStyle(color: Color(0xffc4ece1), fontSize: 14),
+              const SizedBox(height: 6),
+              const Text(
+                '移动数据库客户端',
+                style: TextStyle(
+                  color: Color(0xffc9dfd4),
+                  letterSpacing: 2,
+                  fontSize: 13,
+                ),
               ),
             ],
           ),
         ),
-        Icon(Icons.storage_rounded, size: 48, color: Color(0xff76edc9)),
+        const SizedBox(width: 10),
+        const FrogMark(size: 84),
       ],
     ),
   );
+}
+
+class _EngineBar extends StatelessWidget {
+  const _EngineBar({
+    required this.selected,
+    required this.choose,
+    required this.enabled,
+  });
+  final Engine selected;
+  final ValueChanged<Engine> choose;
+  final bool enabled;
+  @override
+  Widget build(BuildContext context) {
+    Widget button(Engine e) {
+      final active = e == selected;
+      return Semantics(
+        selected: active,
+        button: true,
+        child: Material(
+          color: active ? context.panel : Colors.transparent,
+          shadowColor: const Color(0x35113b28),
+          elevation: active ? 3 : 0,
+          borderRadius: BorderRadius.circular(11),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(11),
+            onTap: enabled ? () => choose(e) : null,
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 48),
+              alignment: Alignment.center,
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+              child: Text(
+                e.title,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                  color: active ? context.colors.primary : context.subtle,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      decoration: BoxDecoration(
+        color: context.colors.surfaceContainer,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      padding: const EdgeInsets.all(4),
+      child: LayoutBuilder(
+        builder: (context, bounds) {
+          if (context.largeText || bounds.maxWidth < 295) {
+            return Column(children: [for (final e in Engine.values) button(e)]);
+          }
+          return Row(
+            children: [
+              for (final e in Engine.values)
+                Expanded(
+                  flex: e == Engine.postgres ? 12 : 10,
+                  child: button(e),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
 }

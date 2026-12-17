@@ -1,55 +1,62 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'connect.dart';
+import 'design.dart';
 
 void main() => runApp(const PocketDB());
 
-class PocketDB extends StatelessWidget {
+class PocketDB extends StatefulWidget {
   const PocketDB({super.key, this.home = const ConnectPage()});
   final Widget home;
 
-  ThemeData _theme(Brightness brightness) {
-    final dark = brightness == Brightness.dark;
-    final colors = ColorScheme.fromSeed(
-      seedColor: const Color(0xff007566),
-      brightness: brightness,
-      primary: dark ? const Color(0xff69e0c2) : const Color(0xff006859),
-      surface: dark ? const Color(0xff101c1d) : const Color(0xfff6f8f9),
-    );
-    return ThemeData(
-      colorScheme: colors,
-      scaffoldBackgroundColor: colors.surface,
-      appBarTheme: AppBarTheme(
-        centerTitle: false,
-        scrolledUnderElevation: 0,
-        backgroundColor: colors.surface,
-      ),
-      inputDecorationTheme: InputDecorationTheme(
-        filled: true,
-        fillColor: colors.surfaceContainerLowest,
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide(color: colors.outlineVariant),
-        ),
-      ),
-      filledButtonTheme: FilledButtonThemeData(
-        style: FilledButton.styleFrom(
-          minimumSize: const Size(48, 52),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-          ),
-          textStyle: const TextStyle(
-            fontFamily: 'sans-serif',
-            fontSize: 16,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-      ),
-      dividerColor: colors.outlineVariant,
-    );
+  @override
+  State<PocketDB> createState() => _PocketDBState();
+}
+
+class _PocketDBState extends State<PocketDB> {
+  ThemeMode mode = ThemeMode.system;
+  static const key = 'themeMode';
+  bool chosen = false;
+
+  @override
+  void initState() {
+    super.initState();
+    restoreTheme();
   }
+
+  Future<void> restoreTheme() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final value = prefs.getString(key);
+      if (mounted && !chosen && value != null) {
+        setState(
+          () => mode = ThemeMode.values.asNameMap()[value] ?? ThemeMode.system,
+        );
+      }
+    } on Exception {
+      // Use the system preference if local preferences are unavailable.
+    }
+  }
+
+  Future<void> changeTheme(ThemeMode next) async {
+    chosen = true;
+    setState(() => mode = next);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (await prefs.setString(key, next.name)) return;
+    } on Exception {
+      // The new appearance remains active until the next launch.
+    }
+    if (mounted) {
+      messenger.currentState?.showSnackBar(
+        const SnackBar(content: Text('无法保存主题，本次使用仍然生效')),
+      );
+    }
+  }
+
+  final messenger = GlobalKey<ScaffoldMessengerState>();
 
   @override
   Widget build(BuildContext context) => MaterialApp(
@@ -58,8 +65,12 @@ class PocketDB extends StatelessWidget {
     locale: const Locale('zh', 'CN'),
     supportedLocales: const [Locale('zh', 'CN')],
     localizationsDelegates: GlobalMaterialLocalizations.delegates,
-    theme: _theme(Brightness.light),
-    darkTheme: _theme(Brightness.dark),
-    home: home,
+    theme: pocketTheme(Brightness.light),
+    darkTheme: pocketTheme(Brightness.dark),
+    themeMode: mode,
+    scaffoldMessengerKey: messenger,
+    home: widget.home,
+    builder: (context, child) =>
+        Appearance(mode: mode, choose: changeTheme, child: child!),
   );
 }

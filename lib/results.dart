@@ -1,129 +1,42 @@
 import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'components.dart';
-import 'database.dart';
+import 'design.dart';
 import 'queries.dart';
 
-void openEditor(
-  BuildContext context,
-  Browser db, [
-  String sql = 'SELECT 1 AS result',
-]) {
-  Navigator.push(
-    context,
-    MaterialPageRoute<void>(
-      builder: (_) => _Editor(db: db, sql: sql),
-    ),
-  );
-}
-
-class _Editor extends StatefulWidget {
-  const _Editor({required this.db, required this.sql});
-  final Browser db;
-  final String sql;
-
-  @override
-  State<_Editor> createState() => _EditorState();
-}
-
-class _EditorState extends State<_Editor> {
-  late final text = TextEditingController(text: widget.sql);
-  String? error;
-
-  @override
-  void dispose() {
-    text.dispose();
-    super.dispose();
-  }
-
-  void execute() {
-    final sql = text.text;
-    try {
-      SqlBuilder(widget.db.profile.engine).custom(sql, 0);
-    } on QueryIssue catch (e) {
-      setState(() => error = e.message);
-      return;
+Future<void> copyValue(BuildContext context, String value) async {
+  final messenger = ScaffoldMessenger.of(context);
+  try {
+    await Clipboard.setData(ClipboardData(text: value));
+    if (messenger.mounted) {
+      messenger.clearSnackBars();
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('已复制到剪贴板'),
+          duration: Duration(seconds: 1),
+        ),
+      );
     }
-    setState(() => error = null);
-    FocusScope.of(context).unfocus();
-    Navigator.push(
-      context,
-      MaterialPageRoute<void>(
-        builder: (context) => Scaffold(
-          appBar: AppBar(title: const Text('查询结果')),
-          body: SafeArea(
-            child: Results(load: (page) => widget.db.run(sql, page)),
-          ),
-        ),
-      ),
-    );
+  } on PlatformException {
+    if (messenger.mounted) {
+      messenger.showSnackBar(const SnackBar(content: Text('无法访问剪贴板')));
+    }
   }
-
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: const Text('SQL 查询'),
-      actions: [
-        TextButton.icon(
-          onPressed: execute,
-          icon: const Icon(Icons.play_arrow),
-          label: const Text('运行'),
-        ),
-        const SizedBox(width: 8),
-      ],
-    ),
-    body: SafeArea(
-      child: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Text(
-            '${widget.db.profile.engine.title}  /  ${widget.db.profile.database}',
-            style: Theme.of(context).textTheme.titleMedium,
-          ),
-          const SizedBox(height: 16),
-          TextField(
-            controller: text,
-            minLines: 7,
-            maxLines: 18,
-            keyboardType: TextInputType.multiline,
-            autocorrect: false,
-            enableSuggestions: false,
-            enableIMEPersonalizedLearning: false,
-            smartQuotesType: SmartQuotesType.disabled,
-            smartDashesType: SmartDashesType.disabled,
-            style: const TextStyle(
-              fontFamily: 'monospace',
-              fontSize: 16,
-              height: 1.6,
-            ),
-            decoration: InputDecoration(
-              hintText: 'SELECT …',
-              errorText: error,
-              errorMaxLines: 4,
-            ),
-            onChanged: (_) {
-              if (error != null) setState(() => error = null);
-            },
-          ),
-          const SizedBox(height: 16),
-          const Text('仅支持单条 SELECT，每页 50 行。建议用 ORDER BY 指定唯一排序，避免翻页时重复或遗漏数据。'),
-          const SizedBox(height: 20),
-          FilledButton.icon(
-            onPressed: execute,
-            icon: const Icon(Icons.play_arrow_rounded),
-            label: const Text('运行查询'),
-          ),
-        ],
-      ),
-    ),
-  );
 }
 
 class Results extends StatefulWidget {
-  const Results({super.key, required this.load});
+  const Results({
+    super.key,
+    required this.load,
+    this.keys = const {},
+    this.query,
+  });
   final Future<Grid> Function(int page) load;
-
+  final Set<String> keys;
+  final String? query;
   @override
   State<Results> createState() => _ResultsState();
 }
@@ -148,47 +61,121 @@ class _ResultsState extends State<Results> with AutomaticKeepAliveClientMixin {
       retry: () => go(page),
       builder: (grid) {
         final start = page * pageSize;
-        return Column(
-          children: [
-            Expanded(
-              child: grid.count == 0
-                  ? const Notice('查询成功，没有匹配的数据')
-                  : _GridBody(grid: grid, start: start),
-            ),
-            const Divider(height: 1),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              child: Row(
-                children: [
-                  IconButton(
-                    onPressed: () => go(page),
-                    tooltip: '刷新数据',
-                    icon: const Icon(Icons.refresh),
-                  ),
-                  Expanded(
-                    child: Text(
-                      grid.count == 0
-                          ? '0 行'
-                          : '${start + 1}–${start + grid.count} 行',
-                      textAlign: TextAlign.center,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+        return LayoutBuilder(
+          builder: (context, bounds) {
+            final compact = bounds.maxHeight < 230;
+            return Column(
+              children: [
+                if (widget.query != null && !compact)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 2, 16, 12),
+                    child: Panel(
+                      radius: 14,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(14, 12, 4, 12),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.check_circle_outline_rounded,
+                              color: context.colors.primary,
+                              size: 22,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '本页 ${grid.count} 行  ·  ${grid.columns.length} 列',
+                                    style: context.type.titleMedium,
+                                  ),
+                                  Text(
+                                    widget.query!.replaceAll(
+                                      RegExp(r'\s+'),
+                                      ' ',
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: context.type.bodySmall?.copyWith(
+                                      fontFamily: 'monospace',
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: '复制 SQL',
+                              icon: const Icon(Icons.copy_rounded, size: 19),
+                              onPressed: () =>
+                                  copyValue(context, widget.query!),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
-                  IconButton(
-                    onPressed: page == 0 ? null : () => go(page - 1),
-                    tooltip: '上一页',
-                    icon: const Icon(Icons.chevron_left),
+                Expanded(
+                  child: grid.count == 0
+                      ? const Notice(
+                          '查询成功，没有匹配的数据',
+                          icon: Icons.filter_alt_off_outlined,
+                        )
+                      : Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: compact ? 8 : 14,
+                          ),
+                          child: Panel(
+                            radius: 14,
+                            child: _GridBody(
+                              grid: grid,
+                              start: start,
+                              keys: widget.keys,
+                            ),
+                          ),
+                        ),
+                ),
+                if (bounds.maxHeight >= 92)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                    child: Row(
+                      children: [
+                        IconButton(
+                          onPressed: () => go(page),
+                          tooltip: '刷新数据',
+                          icon: const Icon(Icons.refresh_rounded),
+                        ),
+                        Expanded(
+                          child: Text(
+                            grid.count == 0
+                                ? '0 行'
+                                : '${start + 1}–${start + grid.count} 行',
+                            textAlign: TextAlign.center,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: context.type.bodyMedium,
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: page == 0 ? null : () => go(page - 1),
+                          tooltip: '上一页',
+                          icon: const Icon(Icons.chevron_left_rounded),
+                        ),
+                        if (!context.largeText && bounds.maxWidth >= 360)
+                          LabelTag('${page + 1}'),
+                        IconButton(
+                          onPressed: !grid.hasMore ? null : () => go(page + 1),
+                          tooltip: '下一页',
+                          icon: const Icon(Icons.chevron_right_rounded),
+                        ),
+                      ],
+                    ),
                   ),
-                  IconButton(
-                    onPressed: !grid.hasMore ? null : () => go(page + 1),
-                    tooltip: '下一页',
-                    icon: const Icon(Icons.chevron_right),
-                  ),
-                ],
-              ),
-            ),
-          ],
+              ],
+            );
+          },
         );
       },
     );
@@ -196,126 +183,112 @@ class _ResultsState extends State<Results> with AutomaticKeepAliveClientMixin {
 }
 
 class _GridBody extends StatelessWidget {
-  const _GridBody({required this.grid, required this.start});
+  const _GridBody({
+    required this.grid,
+    required this.start,
+    required this.keys,
+  });
   final Grid grid;
   final int start;
+  final Set<String> keys;
 
   void details(BuildContext context, int row) {
-    final values = grid.rows[row];
     showModalBottomSheet<void>(
       context: context,
-      showDragHandle: true,
       isScrollControlled: true,
       useSafeArea: true,
-      builder: (context) => SafeArea(
-        child: FractionallySizedBox(
-          heightFactor: .82,
-          child: ListView.separated(
-            padding: const EdgeInsets.symmetric(horizontal: 20),
-            itemCount: grid.columns.length + 1,
-            separatorBuilder: (_, _) => const Divider(),
-            itemBuilder: (context, index) {
-              final theme = Theme.of(context);
-              if (index == 0) {
-                return Text(
-                  '第 ${start + row + 1} 行',
-                  style: theme.textTheme.titleLarge,
-                );
-              }
-              final value = values[index - 1];
-              return Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      grid.columns[index - 1],
-                      style: theme.textTheme.labelLarge?.copyWith(
-                        color: theme.colorScheme.primary,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    SelectableText(
-                      value ?? 'NULL',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontStyle: value == null ? FontStyle.italic : null,
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            },
-          ),
-        ),
-      ),
+      builder: (_) => _Details(grid: grid, start: start, row: row, keys: keys),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
     final scaler = MediaQuery.textScalerOf(context);
-    final height = math.max(50.0, scaler.scale(15) * 1.6 + 16);
+    final height = math.max(50.0, scaler.scale(15) * 1.65 + 15);
     final widths = List<double>.generate(grid.columns.length, (i) {
+      final key = keys.contains(grid.columns[i]);
       final longest = grid.rows
-          .take(12)
+          .take(16)
           .fold<int>(
-            grid.columns[i].length,
+            grid.columns[i].length + (key ? 2 : 0),
             (n, row) => math.max(n, row[i]?.length ?? 4),
           );
-      return (longest * scaler.scale(14) + 36).clamp(90.0, 260.0);
+      return (longest * scaler.scale(13) + 28).clamp(key ? 88.0 : 94.0, 250.0);
     });
-
-    Widget rowCells(List<String?> values, {bool header = false}) => Row(
-      children: [
-        for (var i = 0; i < values.length; i++)
-          SizedBox(
-            width: widths[i],
-            height: height,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  values[i] ?? 'NULL',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: header ? FontWeight.bold : FontWeight.normal,
-                    color: header
-                        ? colors.onPrimaryContainer
-                        : values[i] == null
-                        ? colors.onSurfaceVariant
-                        : colors.onSurface,
-                    fontStyle: values[i] == null ? FontStyle.italic : null,
-                  ),
-                ),
-              ),
-            ),
-          ),
-      ],
-    );
     return LayoutBuilder(
       builder: (context, bounds) {
         final total = widths.fold(0.0, (a, b) => a + b);
-        if (total < bounds.maxWidth && widths.isNotEmpty) {
-          final extra = (bounds.maxWidth - total) / widths.length;
-          for (var i = 0; i < widths.length; i++) {
-            widths[i] += extra;
-          }
+        final extra =
+            math.max(0.0, bounds.maxWidth - total) / math.max(1, widths.length);
+        Widget cells(List<String?> values, {bool header = false}) {
+          return Row(
+            children: [
+              for (var i = 0; i < values.length; i++)
+                Container(
+                  width: widths[i] + extra,
+                  height: height,
+                  decoration: BoxDecoration(
+                    border: i == values.length - 1
+                        ? null
+                        : Border(
+                            right: BorderSide(
+                              color: header
+                                  ? const Color(0x21ffffff)
+                                  : context.line,
+                              width: 0.6,
+                            ),
+                          ),
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 13),
+                  alignment: Alignment.centerLeft,
+                  child: values[i] == null
+                      ? const LabelTag('NULL', neutral: true)
+                      : Row(
+                          children: [
+                            if (header && keys.contains(values[i])) ...[
+                              const Icon(
+                                Icons.key_rounded,
+                                color: brass,
+                                size: 15,
+                              ),
+                              const SizedBox(width: 5),
+                            ],
+                            Expanded(
+                              child: Text(
+                                values[i]!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: header
+                                      ? FontWeight.w600
+                                      : FontWeight.w400,
+                                  color: header
+                                      ? ivory
+                                      : context.colors.onSurface,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                ),
+            ],
+          );
         }
+
         return SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: SizedBox(
             width: math.max(total, bounds.maxWidth),
             child: Column(
               children: [
-                if (bounds.maxHeight > height * 2)
+                if (bounds.maxHeight >= height * 1.5)
                   ColoredBox(
-                    color: colors.primaryContainer,
-                    child: rowCells(grid.columns, header: true),
+                    color: pine,
+                    child: cells(grid.columns, header: true),
                   ),
                 Expanded(
                   child: ListView.builder(
@@ -323,11 +296,11 @@ class _GridBody extends StatelessWidget {
                     itemExtent: height,
                     itemBuilder: (context, i) => Material(
                       color: i.isEven
-                          ? colors.surfaceContainerLowest
-                          : colors.surfaceContainerLow,
+                          ? context.panel
+                          : context.colors.surfaceContainerLow,
                       child: InkWell(
                         onTap: () => details(context, i),
-                        child: rowCells(grid.rows[i]),
+                        child: cells(grid.rows[i]),
                       ),
                     ),
                   ),
@@ -337,6 +310,141 @@ class _GridBody extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+class _Details extends StatefulWidget {
+  const _Details({
+    required this.grid,
+    required this.start,
+    required this.row,
+    required this.keys,
+  });
+  final Grid grid;
+  final int start, row;
+  final Set<String> keys;
+
+  @override
+  State<_Details> createState() => _DetailsState();
+}
+
+class _DetailsState extends State<_Details> {
+  late int row = widget.row;
+
+  @override
+  Widget build(BuildContext context) {
+    final grid = widget.grid;
+    return SafeArea(
+      child: FractionallySizedBox(
+        heightFactor: .82,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 10, 10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '第 ${widget.start + row + 1} 行',
+                      style: context.type.titleLarge,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '上一行',
+                    onPressed: row == 0 ? null : () => setState(() => row--),
+                    icon: const Icon(Icons.arrow_upward_rounded),
+                  ),
+                  IconButton(
+                    tooltip: '下一行',
+                    onPressed: row + 1 == grid.count
+                        ? null
+                        : () => setState(() => row++),
+                    icon: const Icon(Icons.arrow_downward_rounded),
+                  ),
+                  IconButton(
+                    tooltip: '关闭详情',
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: ListView.separated(
+                key: ValueKey(row),
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                itemCount: grid.columns.length,
+                separatorBuilder: (_, _) => const SizedBox(height: 10),
+                itemBuilder: (context, i) {
+                  final v = grid.rows[row][i];
+                  return Panel(
+                    radius: 14,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 14, 6, 14),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    if (widget.keys.contains(
+                                      grid.columns[i],
+                                    )) ...[
+                                      Icon(
+                                        Icons.key_rounded,
+                                        size: 16,
+                                        color: context.gold,
+                                      ),
+                                      const SizedBox(width: 6),
+                                    ],
+                                    Expanded(
+                                      child: Text(
+                                        grid.columns[i],
+                                        style: context.type.bodySmall,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 6),
+                                if (v == null)
+                                  const LabelTag('NULL', neutral: true)
+                                else if (v.isEmpty)
+                                  const LabelTag('空字符串', neutral: true)
+                                else
+                                  SelectableText(
+                                    v,
+                                    style: context.type.bodyLarge?.copyWith(
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          if (v != null && v.isNotEmpty)
+                            IconButton(
+                              tooltip: '复制 ${grid.columns[i]}',
+                              onPressed: () => copyValue(context, v),
+                              icon: Icon(
+                                Icons.copy_outlined,
+                                size: 18,
+                                color: context.colors.primary,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

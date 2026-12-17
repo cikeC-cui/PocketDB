@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import 'components.dart';
 import 'database.dart';
+import 'design.dart';
+import 'editor.dart';
 import 'queries.dart';
 import 'results.dart';
 
@@ -14,10 +16,13 @@ class CatalogPage extends StatefulWidget {
   State<CatalogPage> createState() => _CatalogPageState();
 }
 
+enum _Kind { all, table, view }
+
 class _CatalogPageState extends State<CatalogPage> {
   late Future<List<TableRef>> catalog = Future.value(widget.initial);
   final search = TextEditingController();
   String filter = '';
+  _Kind kind = _Kind.all;
 
   @override
   void dispose() {
@@ -27,155 +32,270 @@ class _CatalogPageState extends State<CatalogPage> {
 
   void refresh() => setState(() => catalog = widget.db.tables());
 
-  @override
-  Widget build(BuildContext context) {
+  Widget banner(BuildContext context) {
     final p = widget.db.profile;
-    final theme = Theme.of(context);
-    return Scaffold(
-      appBar: AppBar(
-        leading: IconButton(
-          tooltip: '断开连接',
-          onPressed: () => Navigator.pop(context),
-          icon: const Icon(Icons.logout_rounded),
-        ),
-        title: Text(p.database, overflow: TextOverflow.ellipsis),
-        actions: [
-          IconButton(
-            tooltip: '刷新表列表',
-            onPressed: refresh,
-            icon: const Icon(Icons.refresh),
-          ),
-          TextButton.icon(
-            onPressed: () => openEditor(context, widget.db),
-            icon: const Icon(Icons.terminal),
-            label: const Text('SQL'),
-          ),
-          const SizedBox(width: 6),
-        ],
-      ),
-      body: SafeArea(
-        child: DataView(
-          future: catalog,
-          retry: refresh,
-          builder: (tables) {
-            final visible = tables
-                .where(
-                  (t) => '${t.schema}.${t.name}'.toLowerCase().contains(filter),
-                )
-                .toList();
-            return CustomScrollView(
-              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-              slivers: [
-                SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(18, 6, 18, 8),
-                  sliver: SliverToBoxAdapter(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Icon(
-                              p.tls ? Icons.lock_outline : Icons.lock_open,
-                              size: 16,
-                              color: theme.colorScheme.primary,
-                            ),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Text(
-                                '${p.engine.title}  ·  ${p.address}',
-                                style: theme.textTheme.bodyMedium,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 18),
-                        TextField(
-                          controller: search,
-                          autocorrect: false,
-                          decoration: InputDecoration(
-                            hintText: '搜索表名或模式',
-                            prefixIcon: const Icon(Icons.search),
-                            suffixIcon: filter.isEmpty
-                                ? null
-                                : IconButton(
-                                    tooltip: '清空搜索',
-                                    icon: const Icon(Icons.clear),
-                                    onPressed: () {
-                                      search.clear();
-                                      setState(() => filter = '');
-                                    },
-                                  ),
-                          ),
-                          onChanged: (value) => setState(
-                            () => filter = value.trim().toLowerCase(),
-                          ),
-                        ),
-                        const SizedBox(height: 20),
-                        Text(
-                          '表与视图  ·  ${visible.length}',
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ],
+    final compact = MediaQuery.sizeOf(context).height < 460;
+    return ForestBanner(
+      padding: EdgeInsets.fromLTRB(16, compact ? 6 : 16, 8, compact ? 6 : 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const FrogMark(size: 42),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      p.database,
+                      style: context.type.titleLarge?.copyWith(color: ivory),
+                      overflow: TextOverflow.ellipsis,
+                      maxLines: 1,
                     ),
+                    if (!compact)
+                      Text(
+                        p.engine.title,
+                        style: const TextStyle(
+                          color: Color(0xffc5ded3),
+                          fontSize: 13,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              if (compact)
+                IconButton(
+                  tooltip: 'SQL 查询',
+                  icon: const Icon(Icons.terminal_rounded, color: brass),
+                  onPressed: () => openEditor(context, widget.db),
+                ),
+              IconButton(
+                tooltip: '刷新表列表',
+                onPressed: refresh,
+                icon: const Icon(Icons.refresh_rounded, color: ivory),
+              ),
+              IconButton(
+                tooltip: '断开连接',
+                onPressed: () => Navigator.pop(context),
+                icon: const Icon(Icons.logout_rounded, color: ivory),
+              ),
+            ],
+          ),
+          if (!compact) const SizedBox(height: 14),
+          if (!compact)
+            Row(
+              children: [
+                const SizedBox(width: 2),
+                Icon(
+                  p.tls ? Icons.lock_outline_rounded : Icons.lock_open_rounded,
+                  color: brass,
+                  size: 15,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  p.tls ? 'TLS' : '未加密',
+                  style: const TextStyle(
+                    color: brass,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
-                if (visible.isEmpty)
-                  SliverFillRemaining(
-                    hasScrollBody: false,
-                    child: Notice(
-                      filter.isEmpty ? '此账号下没有可见的表或视图' : '没有匹配的表或视图',
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    p.address,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: ivory,
+                      fontSize: 13,
+                      letterSpacing: .2,
                     ),
                   ),
-                SliverList.builder(
-                  itemCount: visible.length,
-                  itemBuilder: (context, index) {
-                    final t = visible[index];
-                    return ListTile(
-                      leading: CircleAvatar(
-                        backgroundColor: theme.colorScheme.primaryContainer,
-                        foregroundColor: theme.colorScheme.onPrimaryContainer,
-                        child: Icon(
-                          t.view
-                              ? Icons.view_agenda_outlined
-                              : Icons.table_chart_outlined,
-                          size: 20,
-                        ),
-                      ),
-                      title: Text(
-                        t.name,
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                      ),
-                      subtitle: Text('${t.schema}  ·  ${t.view ? '视图' : '表'}'),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap: () {
-                        FocusScope.of(context).unfocus();
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute<void>(
-                            builder: (_) => _TablePage(db: widget.db, table: t),
-                          ),
-                        );
-                      },
-                    );
-                  },
                 ),
               ],
-            );
-          },
-        ),
+            ),
+        ],
       ),
     );
   }
+
+  Widget tabs(List<TableRef> tables) {
+    final n = tables.where((t) => t.view).length;
+    final labels = {
+      _Kind.all: '全部  ${tables.length}',
+      _Kind.table: '表  ${tables.length - n}',
+      _Kind.view: '视图  $n',
+    };
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          for (final k in _Kind.values)
+            Padding(
+              padding: const EdgeInsets.only(right: 10),
+              child: ChoiceChip(
+                label: Text(labels[k]!),
+                selected: k == kind,
+                showCheckmark: false,
+                selectedColor: context.dark
+                    ? context.colors.primaryContainer
+                    : pine,
+                backgroundColor: context.panel,
+                side: BorderSide(
+                  color: kind == k ? Colors.transparent : context.line,
+                ),
+                labelStyle: TextStyle(
+                  color: kind == k ? ivory : context.subtle,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+                shape: const StadiumBorder(),
+                onSelected: (_) => setState(() => kind = k),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget list(List<TableRef> tables) {
+    final compact = MediaQuery.sizeOf(context).height < 460;
+    final matching = tables
+        .where((t) => '${t.schema}.${t.name}'.toLowerCase().contains(filter))
+        .toList();
+    final visible = matching
+        .where((t) => kind == _Kind.all || t.view == (kind == _Kind.view))
+        .toList();
+    return CustomScrollView(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      slivers: [
+        SliverToBoxAdapter(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              banner(context),
+              SizedBox(height: compact ? 4 : 18),
+              if (!compact)
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text('数据目录', style: context.type.titleLarge),
+                    ),
+                    TextButton.icon(
+                      onPressed: () => openEditor(context, widget.db),
+                      icon: const Icon(Icons.terminal_rounded, size: 20),
+                      label: const Text('SQL 查询'),
+                    ),
+                  ],
+                ),
+              const SizedBox(height: 6),
+              TextField(
+                controller: search,
+                autocorrect: false,
+                decoration: InputDecoration(
+                  hintText: '搜索表名或模式',
+                  prefixIcon: const Icon(Icons.search_rounded),
+                  suffixIcon: filter.isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: '清空搜索',
+                          icon: const Icon(Icons.close_rounded),
+                          onPressed: () {
+                            search.clear();
+                            setState(() => filter = '');
+                          },
+                        ),
+                ),
+                onChanged: (s) =>
+                    setState(() => filter = s.trim().toLowerCase()),
+              ),
+              const SizedBox(height: 8),
+              tabs(matching),
+              const SizedBox(height: 10),
+            ],
+          ),
+        ),
+        if (visible.isEmpty)
+          SliverToBoxAdapter(
+            child: Notice(
+              tables.isEmpty ? '当前账号下没有可见的表或视图' : '没有匹配的表或视图',
+              icon: Icons.search_off_rounded,
+            ),
+          ),
+        SliverList.builder(
+          itemCount: visible.length,
+          itemBuilder: (context, i) {
+            final t = visible[i];
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 9),
+              child: Panel(
+                radius: 16,
+                child: ListTile(
+                  contentPadding: const EdgeInsets.fromLTRB(14, 4, 12, 4),
+                  leading: Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      color: t.view
+                          ? context.goldTint
+                          : context.colors.primaryContainer,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(
+                      t.view ? Icons.layers_outlined : Icons.grid_on_rounded,
+                      color: t.view ? context.gold : context.colors.primary,
+                      size: 21,
+                    ),
+                  ),
+                  title: Text(t.name, style: context.type.titleMedium),
+                  subtitle: Text(
+                    '${t.schema}  ·  ${t.view ? '视图' : '表'}',
+                    style: context.type.bodySmall,
+                  ),
+                  trailing: Icon(
+                    Icons.chevron_right_rounded,
+                    color: context.subtle,
+                    size: 20,
+                  ),
+                  onTap: () {
+                    FocusScope.of(context).unfocus();
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute<void>(
+                        builder: (_) => _TablePage(db: widget.db, table: t),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            );
+          },
+        ),
+        const SliverToBoxAdapter(child: SizedBox(height: 10)),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: SafeArea(
+      child: Center(
+        child: Container(
+          constraints: const BoxConstraints(maxWidth: 800),
+          padding: const EdgeInsets.fromLTRB(18, 16, 18, 0),
+          child: DataView(future: catalog, retry: refresh, builder: list),
+        ),
+      ),
+    ),
+  );
 }
 
 class _TablePage extends StatefulWidget {
   const _TablePage({required this.db, required this.table});
   final Browser db;
   final TableRef table;
-
   @override
   State<_TablePage> createState() => _TablePageState();
 }
@@ -188,9 +308,18 @@ class _TablePageState extends State<_TablePage> {
     length: 2,
     child: Scaffold(
       appBar: AppBar(
-        title: Text(widget.table.name, overflow: TextOverflow.ellipsis),
-        bottom: const TabBar(
-          tabs: [
+        title: ScreenTitle(
+          widget.table.name,
+          '${widget.db.profile.database}  /  ${widget.table.schema}',
+        ),
+        bottom: TabBar(
+          dividerColor: context.line,
+          indicatorSize: TabBarIndicatorSize.label,
+          labelStyle: context.type.titleMedium?.copyWith(
+            fontWeight: FontWeight.w700,
+          ),
+          unselectedLabelStyle: context.type.bodyLarge,
+          tabs: const [
             Tab(text: '数据'),
             Tab(text: '字段'),
           ],
@@ -211,15 +340,25 @@ class _TablePageState extends State<_TablePage> {
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: Row(
                     children: [
+                      Icon(
+                        widget.table.view
+                            ? Icons.layers_outlined
+                            : Icons.table_chart_outlined,
+                        color: context.colors.primary,
+                        size: 18,
+                      ),
+                      const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          '${widget.table.schema}  ·  ${columns.length} 个字段',
+                          '${columns.length} 个字段',
+                          style: context.type.bodyMedium,
+                          maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
                       TextButton.icon(
                         onPressed: () => openEditor(context, widget.db, sql),
-                        icon: const Icon(Icons.terminal),
+                        icon: const Icon(Icons.terminal_rounded, size: 19),
                         label: const Text('编辑 SQL'),
                       ),
                     ],
@@ -227,32 +366,17 @@ class _TablePageState extends State<_TablePage> {
                 ),
                 Expanded(
                   child: TabBarView(
+                    physics: const NeverScrollableScrollPhysics(),
                     children: [
                       Results(
                         load: (page) =>
                             widget.db.browse(widget.table, columns, page),
+                        keys: columns
+                            .where((c) => c.primary)
+                            .map((c) => c.name)
+                            .toSet(),
                       ),
-                      ListView.separated(
-                        itemCount: columns.length,
-                        separatorBuilder: (_, _) => const Divider(height: 1),
-                        itemBuilder: (context, index) {
-                          final column = columns[index];
-                          return ListTile(
-                            leading: Icon(
-                              column.primary
-                                  ? Icons.key
-                                  : Icons.view_column_outlined,
-                              color: column.primary
-                                  ? Theme.of(context).colorScheme.primary
-                                  : null,
-                            ),
-                            title: SelectableText(column.name),
-                            subtitle: Text(
-                              '${column.type}  ·  ${column.nullable ? '可空' : '非空'}${column.primary ? '  ·  主键' : ''}',
-                            ),
-                          );
-                        },
-                      ),
+                      _Fields(columns),
                     ],
                   ),
                 ),
@@ -263,4 +387,76 @@ class _TablePageState extends State<_TablePage> {
       ),
     ),
   );
+}
+
+class _Fields extends StatelessWidget {
+  const _Fields(this.columns);
+  final List<FieldInfo> columns;
+  @override
+  Widget build(BuildContext context) {
+    if (columns.isEmpty) return const Notice('没有可见的字段');
+    return ListView.separated(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+      itemCount: columns.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 10),
+      itemBuilder: (context, index) {
+        final c = columns[index];
+        return Panel(
+          radius: 16,
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: c.primary
+                        ? context.goldTint
+                        : context.colors.primaryContainer,
+                    borderRadius: BorderRadius.circular(11),
+                  ),
+                  child: Icon(
+                    c.primary ? Icons.key_rounded : Icons.view_column_outlined,
+                    color: c.primary ? context.gold : context.colors.primary,
+                    size: 20,
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SelectableText(c.name, style: context.type.titleMedium),
+                      const SizedBox(height: 5),
+                      SelectableText(
+                        c.type,
+                        style: TextStyle(
+                          fontSize: 14,
+                          color: context.subtle,
+                          fontFamily: 'monospace',
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          if (c.primary) const LabelTag('主键', warm: true),
+                          LabelTag(
+                            c.nullable ? '可空' : '非空',
+                            neutral: c.nullable,
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
 }

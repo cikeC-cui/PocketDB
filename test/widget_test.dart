@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pocketdb/catalog.dart';
 import 'package:pocketdb/connect.dart';
 import 'package:pocketdb/database.dart';
+import 'package:pocketdb/editor.dart';
 import 'package:pocketdb/main.dart';
 import 'package:pocketdb/profile.dart';
 import 'package:pocketdb/queries.dart';
@@ -116,6 +117,11 @@ void main() {
       expect(find.text('1–50 行'), findsOneWidget);
       await tap(tester, find.text('上海').first);
       expect(find.text('第 1 行'), findsOneWidget);
+      await tap(tester, find.byTooltip('下一行'));
+      expect(find.text('第 2 行'), findsOneWidget);
+      expect(find.byTooltip('复制 note'), findsOneWidget);
+      await tap(tester, find.byTooltip('上一行'));
+      expect(find.byTooltip('复制 note'), findsNothing);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       await tap(tester, find.byTooltip('下一页'));
@@ -135,11 +141,86 @@ void main() {
         await tester.pumpAndSettle();
       }
       await tap(tester, find.byTooltip('断开连接'));
-      expect(find.text('最近连接'), findsOneWidget);
+      await tap(tester, find.text('最近连接'));
       await tap(tester, find.byTooltip('移除记录'));
       expect(find.text('最近连接'), findsNothing);
     },
   );
+
+  test(
+    'SQL shortcut respects the selection and leaves the cursor after it',
+    () {
+      final text = SqlController('SELECT 1 xx');
+      addTearDown(text.dispose);
+      text.selection = const TextSelection(baseOffset: 9, extentOffset: 11);
+      text.insertClause('WHERE');
+      expect(text.text, 'SELECT 1 WHERE ');
+      expect(text.selection.baseOffset, text.text.length);
+      text.insertClause('LIMIT');
+      expect(text.text, 'SELECT 1 WHERE LIMIT ');
+    },
+  );
+
+  testWidgets('dark appearance persists without clearing the connection form', (
+    tester,
+  ) async {
+    await tester.pumpWidget(const PocketDB());
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextFormField, '用户名'), 'reader');
+    await tap(tester, find.byTooltip('切换主题'));
+    await tap(
+      tester,
+      find.widgetWithText(CheckedPopupMenuItem<ThemeMode>, '墨绿'),
+    );
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('themeMode'), 'dark');
+    expect(find.text('reader'), findsOneWidget);
+    expect(
+      Theme.of(tester.element(find.byType(ConnectPage))).brightness,
+      Brightness.dark,
+    );
+  });
+
+  testWidgets('search and object filters compose and can be cleared', (
+    tester,
+  ) async {
+    final db = Sample(example);
+    await tester.pumpWidget(
+      PocketDB(
+        home: CatalogPage(db: db, initial: await db.tables()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('视图  1'));
+    expect(find.text('daily_summary'), findsOneWidget);
+    expect(find.text('orders'), findsNothing);
+    await tester.enterText(find.byType(TextField), 'ord');
+    await tester.pumpAndSettle();
+    expect(find.text('没有匹配的表或视图'), findsOneWidget);
+    await tap(tester, find.text('全部  1'));
+    expect(find.text('orders'), findsOneWidget);
+    await tap(tester, find.byTooltip('清空搜索'));
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -180));
+    await tester.pumpAndSettle();
+    expect(find.text('customers'), findsOneWidget);
+  });
+
+  testWidgets('compact display with enlarged text remains scrollable', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 1.8;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearAllTestValues);
+    await tester.pumpWidget(const PocketDB());
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('PostgreSQL'));
+    expect(find.text('5432'), findsOneWidget);
+    await tap(tester, find.text('连接并查看表'));
+    expect(find.text('请填写主机地址'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('landscape with larger text and dark mode', (tester) async {
     tester.view.physicalSize = const Size(740, 360);
