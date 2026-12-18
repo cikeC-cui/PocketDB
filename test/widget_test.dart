@@ -9,12 +9,27 @@ import 'package:pocketdb/history.dart';
 import 'package:pocketdb/main.dart';
 import 'package:pocketdb/profile.dart';
 import 'package:pocketdb/queries.dart';
+import 'package:pocketdb/statements.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class Sample implements Browser {
   @override
   final Profile profile;
   Sample(this.profile);
+
+  final writes = <WritePlan>[];
+  final commits = <bool>[];
+
+  @override
+  Future<WriteOutcome> write(
+    WritePlan plan, {
+    required CommitChoice decide,
+  }) async {
+    writes.add(plan);
+    final accepted = await decide(1);
+    commits.add(accepted);
+    return (affected: 1, committed: accepted);
+  }
 
   @override
   Sample atDatabase(String name) => Sample(profile.atDatabase(name));
@@ -221,12 +236,12 @@ void main() {
       await tap(tester, find.text('编辑 SQL'));
       expect(find.textContaining('SELECT * FROM'), findsOneWidget);
       await tester.enterText(find.byType(TextField), 'UPDATE t SET x = 1');
-      await tap(tester, find.text('运行查询'));
-      expect(find.text('只支持一条 SELECT 查询'), findsOneWidget);
+      await tap(tester, find.text('执行当前语句'));
+      expect(find.textContaining('当前为只读模式'), findsOneWidget);
       await tester.enterText(find.byType(TextField), 'SELECT 42 AS answer');
-      await tap(tester, find.text('运行查询'));
+      await tap(tester, find.text('执行当前语句'));
       expect(find.text('42'), findsOneWidget);
-      for (var i = 0; i < 3; i++) {
+      for (var i = 0; i < 2; i++) {
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
       }
@@ -466,8 +481,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('订单生产库'), findsOneWidget);
       expect(find.text('已连接'), findsOneWidget);
-      await tap(tester, find.text('SQL 查询'));
-      expect(find.text('运行查询'), findsOneWidget);
+      await tap(tester, find.text('编辑 SQL'));
+      expect(find.text('执行当前语句'), findsOneWidget);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       await tap(tester, find.byTooltip('管理 订单生产库'));
@@ -579,5 +594,147 @@ void main() {
     await tester.pumpAndSettle();
     await tap(tester, find.text('orders'));
     expect(tester.takeException(), isNull);
+  });
+
+  Future<Sample> visit(WidgetTester tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final db = Sample(example);
+    await tester.pumpWidget(
+      PocketDB(
+        home: CatalogPage(db: db, initial: await db.tables()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    return db;
+  }
+
+  Future<void> writable(WidgetTester tester) async {
+    await tap(tester, find.byTooltip('切换读写模式'));
+    await tap(tester, find.widgetWithText(CheckedPopupMenuItem<bool>, '可写'));
+  }
+
+  testWidgets('editor gates user writes and waits for commit or rollback', (
+    tester,
+  ) async {
+    final db = await visit(tester);
+    await tap(tester, find.text('编辑 SQL'));
+    await tester.enterText(
+      find.byType(TextField),
+      "UPDATE orders SET note='已完成' WHERE id = 1;",
+    );
+    await tap(tester, find.text('执行当前语句'));
+    expect(db.writes, isEmpty);
+    await writable(tester);
+    await tap(tester, find.text('执行当前语句'));
+    await tap(tester, find.text('取消'));
+    expect(db.writes, isEmpty);
+    for (final action in ['回滚', '提交']) {
+      await tap(tester, find.text('执行当前语句'));
+      await tap(tester, find.text('确认执行'));
+      expect(find.textContaining('尚未提交'), findsOneWidget);
+      await tap(tester, find.text(action));
+      expect(find.textContaining('已$action'), findsOneWidget);
+    }
+    expect(db.commits, [false, true]);
+  });
+
+  testWidgets(
+    'insert, edit and confirmed delete use the selected primary key',
+    (tester) async {
+      final db = await visit(tester);
+      await tap(tester, find.text('orders'));
+      expect(find.text('新增'), findsNothing);
+      await writable(tester);
+      await tap(tester, find.text('新增'));
+      await tester.enterText(find.byKey(const ValueKey('field-id')), '88');
+      await tester.enterText(find.byKey(const ValueKey('field-city')), '武汉');
+      await tap(tester, find.text('确认新增'));
+      expect(db.writes.single.op, Operation.insert);
+      expect(db.writes.single.parameters, ['88', '武汉', null]);
+      await tap(tester, find.text('上海').first);
+      await tap(tester, find.text('编辑'));
+      expect(find.byKey(const ValueKey('field-id')), findsNothing);
+      await tester.enterText(find.byKey(const ValueKey('field-city')), '重庆');
+      await tester.pumpAndSettle();
+      expect(find.textContaining('上海  →  重庆'), findsOneWidget);
+      await tap(tester, find.text('保存修改'));
+      expect(db.writes.last.parameters, ['重庆', '1']);
+      await tap(tester, find.text('上海').first);
+      await tap(tester, find.text('删除'));
+      await tap(tester, find.text('取消'));
+      expect(db.writes, hasLength(2));
+      await tap(tester, find.text('删除'));
+      await tap(tester, find.text('确认删除'));
+      expect(db.writes.last.op, Operation.delete);
+      expect(db.writes.last.parameters, ['1']);
+      expect(db.commits, [true, true, true]);
+    },
+  );
+
+  testWidgets(
+    'write confirmation expires with rollback and reopens as read only',
+    (tester) async {
+      final db = await visit(tester);
+      await tap(tester, find.text('编辑 SQL'));
+      await writable(tester);
+      await tester.enterText(
+        find.byType(TextField),
+        'DELETE FROM orders WHERE id = 1;',
+      );
+      await tap(tester, find.text('执行当前语句'));
+      await tap(tester, find.text('确认执行'));
+      expect(db.commits, isEmpty);
+      await tester.pump(const Duration(seconds: 46));
+      await tester.pumpAndSettle();
+      expect(db.commits, [false]);
+      expect(find.textContaining('已回滚'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tap(tester, find.text('编辑 SQL'));
+      expect(find.text('只读'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'only the selected statement runs, history is local and editing clears stale results',
+    (tester) async {
+      final db = await visit(tester);
+      await tap(tester, find.text('编辑 SQL'));
+      final input = find.byType(TextField);
+      const select = 'SELECT 42 AS answer;';
+      await tester.enterText(
+        input,
+        '$select\nDELETE FROM orders WHERE id = 1;',
+      );
+      tester.widget<TextField>(input).controller!.selection =
+          const TextSelection(baseOffset: 0, extentOffset: 20);
+      await tester.pumpAndSettle();
+      await tap(tester, find.text('执行选中语句'));
+      expect(find.text('42'), findsOneWidget);
+      expect(db.writes, isEmpty);
+      await tester.enterText(input, 'SELECT 2');
+      await tester.pumpAndSettle();
+      expect(find.text('42'), findsNothing);
+      await tap(tester, find.byTooltip('执行历史'));
+      expect(find.text(select), findsOneWidget);
+    },
+  );
+
+  testWidgets('compact display supports the table and editor write controls', (
+    tester,
+  ) async {
+    await visit(tester);
+    tester.view.physicalSize = const Size(320, 640);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+    addTearDown(tester.platformDispatcher.clearAllTestValues);
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('orders'));
+    await writable(tester);
+    expect(find.text('新增'), findsOneWidget);
+    await tap(tester, find.text('编辑 SQL'));
+    await tap(tester, find.text('执行当前语句'));
+    expect(find.text('42'), findsOneWidget);
   });
 }

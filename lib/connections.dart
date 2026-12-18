@@ -253,7 +253,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
     final actions = [
       for (final item in [
         (Icons.grid_on_rounded, '浏览表', false),
-        (Icons.terminal_rounded, 'SQL 查询', true),
+        (Icons.terminal_rounded, '编辑 SQL', true),
       ])
         Expanded(
           child: TextButton.icon(

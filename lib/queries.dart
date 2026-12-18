@@ -16,11 +16,25 @@ class TableRef {
 }
 
 class FieldInfo {
-  const FieldInfo(this.name, this.type, this.nullable, this.primary);
+  const FieldInfo(
+    this.name,
+    this.type,
+    this.nullable,
+    this.primary, {
+    this.generated = false,
+    this.hasDefault = false,
+  });
   final String name;
   final String type;
   final bool nullable;
   final bool primary;
+  final bool generated;
+  final bool hasDefault;
+
+  bool get binary => RegExp(
+    r'\b(bytea|binary|varbinary|\w*blob|geometry|geography|bit|point|polygon)\b',
+    caseSensitive: false,
+  ).hasMatch(type);
 }
 
 class Grid {
@@ -61,14 +75,21 @@ SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod),
        CASE WHEN EXISTS (
          SELECT 1 FROM pg_catalog.pg_constraint k
          WHERE k.conrelid = c.oid AND k.contype = 'p' AND a.attnum = ANY(k.conkey)
-       ) THEN 'PRI' ELSE '' END
+       ) THEN 'PRI' ELSE '' END,
+       CASE WHEN a.attidentity <> '' OR COALESCE(to_jsonb(a)->>'attgenerated','') <> ''
+          OR (a.atthasdef AND pg_get_expr(d.adbin,d.adrelid) LIKE 'nextval(%') THEN 'Y' ELSE 'N' END,
+       CASE WHEN a.atthasdef THEN 'Y' ELSE 'N' END
 FROM pg_catalog.pg_attribute a
+LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
 JOIN pg_catalog.pg_class c ON a.attrelid = c.oid
 JOIN pg_catalog.pg_namespace s ON s.oid = c.relnamespace
 WHERE s.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped
 ORDER BY a.attnum'''
       : '''
-SELECT column_name, column_type, is_nullable, column_key
+SELECT column_name, column_type, is_nullable, column_key,
+       CASE WHEN extra LIKE '%auto_increment%' OR extra LIKE '%VIRTUAL GENERATED%'
+          OR extra LIKE '%STORED GENERATED%' OR extra LIKE '%PERSISTENT GENERATED%' THEN 'Y' ELSE 'N' END,
+       CASE WHEN column_default IS NOT NULL THEN 'Y' ELSE 'N' END
 FROM information_schema.columns
 WHERE table_schema = ? AND table_name = ?
 ORDER BY ordinal_position''';

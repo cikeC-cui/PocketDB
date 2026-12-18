@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'components.dart';
 import 'design.dart';
 import 'queries.dart';
+import 'records.dart';
 
 Future<void> copyValue(BuildContext context, String value) async {
   final messenger = ScaffoldMessenger.of(context);
@@ -32,18 +33,29 @@ class Results extends StatefulWidget {
     super.key,
     required this.load,
     this.keys = const {},
-    this.query,
+    this.initial,
+    this.tools,
+    this.revision = 0,
   });
   final Future<Grid> Function(int page) load;
   final Set<String> keys;
-  final String? query;
+  final Grid? initial;
+  final RecordTools? tools;
+  final int revision;
   @override
   State<Results> createState() => _ResultsState();
 }
 
 class _ResultsState extends State<Results> with AutomaticKeepAliveClientMixin {
   int page = 0;
-  late Future<Grid> result = widget.load(page);
+  late Future<Grid> result = widget.initial == null
+      ? widget.load(page)
+      : Future.value(widget.initial);
+  @override
+  void didUpdateWidget(Results oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.revision != widget.revision) result = widget.load(page);
+  }
 
   @override
   bool get wantKeepAlive => true;
@@ -66,54 +78,6 @@ class _ResultsState extends State<Results> with AutomaticKeepAliveClientMixin {
             final compact = bounds.maxHeight < 230;
             return Column(
               children: [
-                if (widget.query != null && !compact)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 2, 16, 12),
-                    child: Panel(
-                      radius: 14,
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(14, 12, 4, 12),
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.check_circle_outline_rounded,
-                              color: context.colors.primary,
-                              size: 22,
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    '本页 ${grid.count} 行  ·  ${grid.columns.length} 列',
-                                    style: context.type.titleMedium,
-                                  ),
-                                  Text(
-                                    widget.query!.replaceAll(
-                                      RegExp(r'\s+'),
-                                      ' ',
-                                    ),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: context.type.bodySmall?.copyWith(
-                                      fontFamily: 'monospace',
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            IconButton(
-                              tooltip: '复制 SQL',
-                              icon: const Icon(Icons.copy_rounded, size: 19),
-                              onPressed: () =>
-                                  copyValue(context, widget.query!),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
                 Expanded(
                   child: grid.count == 0
                       ? const Notice(
@@ -130,6 +94,7 @@ class _ResultsState extends State<Results> with AutomaticKeepAliveClientMixin {
                               grid: grid,
                               start: start,
                               keys: widget.keys,
+                              tools: widget.tools,
                             ),
                           ),
                         ),
@@ -187,17 +152,25 @@ class _GridBody extends StatelessWidget {
     required this.grid,
     required this.start,
     required this.keys,
+    required this.tools,
   });
   final Grid grid;
   final int start;
   final Set<String> keys;
+  final RecordTools? tools;
 
   void details(BuildContext context, int row) {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      builder: (_) => _Details(grid: grid, start: start, row: row, keys: keys),
+      builder: (_) => _Details(
+        grid: grid,
+        start: start,
+        row: row,
+        keys: keys,
+        tools: tools,
+      ),
     );
   }
 
@@ -320,10 +293,12 @@ class _Details extends StatefulWidget {
     required this.start,
     required this.row,
     required this.keys,
+    required this.tools,
   });
   final Grid grid;
   final int start, row;
   final Set<String> keys;
+  final RecordTools? tools;
 
   @override
   State<_Details> createState() => _DetailsState();
@@ -372,6 +347,17 @@ class _DetailsState extends State<_Details> {
                 ],
               ),
             ),
+            if (widget.tools != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    widget.tools!.location,
+                    style: context.type.bodySmall,
+                  ),
+                ),
+              ),
             Expanded(
               child: ListView.separated(
                 key: ValueKey(row),
@@ -442,6 +428,12 @@ class _DetailsState extends State<_Details> {
                 },
               ),
             ),
+            if (widget.tools != null)
+              RecordActions(
+                key: ValueKey(row),
+                tools: widget.tools!,
+                row: Map.fromIterables(grid.columns, grid.rows[row]),
+              ),
           ],
         ),
       ),

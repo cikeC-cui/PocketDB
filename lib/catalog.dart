@@ -7,6 +7,8 @@ import 'design.dart';
 import 'editor.dart';
 import 'queries.dart';
 import 'results.dart';
+import 'records.dart';
+import 'write_controls.dart';
 
 class CatalogPage extends StatefulWidget {
   const CatalogPage({
@@ -113,7 +115,7 @@ class _CatalogPageState extends State<CatalogPage> {
               ),
               if (compact)
                 IconButton(
-                  tooltip: 'SQL 查询',
+                  tooltip: '编辑 SQL',
                   icon: const Icon(Icons.terminal_rounded, color: brass),
                   onPressed: () => openEditor(context, db),
                 ),
@@ -229,10 +231,16 @@ class _CatalogPageState extends State<CatalogPage> {
                     Expanded(
                       child: Text('数据目录', style: context.type.titleLarge),
                     ),
-                    TextButton.icon(
+                    FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xff0c7058),
+                        foregroundColor: ivory,
+                        minimumSize: const Size(0, 42),
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                      ),
                       onPressed: () => openEditor(context, db),
                       icon: const Icon(Icons.terminal_rounded, size: 20),
-                      label: const Text('SQL 查询'),
+                      label: const Text('编辑 SQL'),
                     ),
                   ],
                 ),
@@ -351,6 +359,16 @@ class _TablePage extends StatefulWidget {
 }
 
 class _TablePageState extends State<_TablePage> {
+  bool writable = false;
+  int revision = 0;
+  void refresh() {
+    if (!mounted) return;
+    setState(() => revision++);
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('已提交，正在刷新数据')));
+  }
+
   late Future<List<FieldInfo>> fields = widget.db.describe(widget.table);
 
   @override
@@ -362,6 +380,18 @@ class _TablePageState extends State<_TablePage> {
           widget.table.name,
           '${widget.db.profile.database}  /  ${widget.table.schema}',
         ),
+        actions: [
+          if (widget.table.view)
+            const Padding(
+              padding: EdgeInsets.only(right: 16),
+              child: LabelTag('只读视图'),
+            )
+          else
+            WriteModeButton(
+              enabled: writable,
+              onChanged: (v) => setState(() => writable = v),
+            ),
+        ],
         bottom: TabBar(
           dividerColor: context.line,
           indicatorSize: TabBarIndicatorSize.label,
@@ -384,19 +414,23 @@ class _TablePageState extends State<_TablePage> {
             final sql = SqlBuilder(
               widget.db.profile.engine,
             ).select(widget.table, columns);
+            final tools = writable && !widget.table.view
+                ? RecordTools(widget.db, widget.table, columns, refresh)
+                : null;
             return Column(
               children: [
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: Row(
                     children: [
-                      Icon(
-                        widget.table.view
-                            ? Icons.layers_outlined
-                            : Icons.table_chart_outlined,
-                        color: context.colors.primary,
-                        size: 18,
-                      ),
+                      if (!context.largeText)
+                        Icon(
+                          widget.table.view
+                              ? Icons.layers_outlined
+                              : Icons.table_chart_outlined,
+                          color: context.colors.primary,
+                          size: 18,
+                        ),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
@@ -407,10 +441,25 @@ class _TablePageState extends State<_TablePage> {
                         ),
                       ),
                       TextButton.icon(
-                        onPressed: () => openEditor(context, widget.db, sql),
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(0, 48),
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                        ),
+                        onPressed: () =>
+                            openEditor(context, widget.db, sql, refresh),
                         icon: const Icon(Icons.terminal_rounded, size: 19),
                         label: const Text('编辑 SQL'),
                       ),
+                      if (tools != null)
+                        FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            minimumSize: const Size(0, 38),
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                          ),
+                          onPressed: () => tools.form(context),
+                          icon: const Icon(Icons.add_rounded, size: 18),
+                          label: const Text('新增'),
+                        ),
                     ],
                   ),
                 ),
@@ -419,6 +468,8 @@ class _TablePageState extends State<_TablePage> {
                     physics: const NeverScrollableScrollPhysics(),
                     children: [
                       Results(
+                        tools: tools,
+                        revision: revision,
                         load: (page) =>
                             widget.db.browse(widget.table, columns, page),
                         keys: columns

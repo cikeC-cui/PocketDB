@@ -9,9 +9,14 @@ import 'package:postgres/postgres.dart' as pg;
 
 import 'profile.dart';
 import 'queries.dart';
+import 'statements.dart';
+
+typedef CommitChoice = Future<bool> Function(int affected);
+typedef WriteOutcome = ({int affected, bool committed});
 
 abstract interface class Browser {
   Profile get profile;
+  Future<WriteOutcome> write(WritePlan plan, {required CommitChoice decide});
   Future<DatabaseList> databases();
   Browser atDatabase(String name);
   Future<List<TableRef>> tables();
@@ -83,7 +88,14 @@ ORDER BY schema_name''',
     final result = await _read(_sql.fields, [table.schema, table.name]);
     return [
       for (final row in result.rows)
-        FieldInfo(row[0]!, row[1]!, row[2] == 'YES', row[3] == 'PRI'),
+        FieldInfo(
+          row[0]!,
+          row[1]!,
+          row[2] == 'YES',
+          row[3] == 'PRI',
+          generated: row[4] == 'Y',
+          hasDefault: row[5] == 'Y',
+        ),
     ];
   }
 
@@ -97,11 +109,13 @@ ORDER BY schema_name''',
 
   // Each operation owns its socket, so disconnects and cancelled routes
   // cannot leave a later query inside an old transaction.
-  Future<Grid> _read(String sql, [List<String>? params]) async {
+  Future<Grid> _read(String sql, [List<String>? params]) => _guard(
+    () => profile.isPostgres ? _postgres(sql, params) : _mysql(sql, params),
+  );
+
+  Future<T> _guard<T>(Future<T> Function() work) async {
     try {
-      return await (profile.isPostgres
-          ? _postgres(sql, params)
-          : _mysql(sql, params));
+      return await work();
     } on TimeoutException {
       throw const QueryIssue('连接或查询超时，请检查网络或缩小查询范围');
     } on TlsException {
@@ -132,7 +146,7 @@ ORDER BY schema_name''',
     return '${code ?? 'SQL'} · $safe';
   }
 
-  Future<Grid> _postgres(String sql, List<String>? params) async {
+  Future<pg.Connection> _openPg() async {
     Future<pg.Connection> connect(String name) => pg.Connection.open(
       pg.Endpoint(
         host: profile.host,
@@ -160,9 +174,13 @@ ORDER BY schema_name''',
       }
     }
 
-    final db = await (profile.database.isEmpty
+    return profile.database.isEmpty
         ? initialDatabase()
-        : connect(profile.database));
+        : connect(profile.database);
+  }
+
+  Future<Grid> _postgres(String sql, List<String>? params) async {
+    final db = await _openPg();
     try {
       await db.execute('BEGIN READ ONLY');
       await db.execute("SET LOCAL statement_timeout = '20s'");
@@ -177,7 +195,7 @@ ORDER BY schema_name''',
     }
   }
 
-  Future<Grid> _mysql(String sql, List<String>? params) async {
+  Future<MySQLConnection> _openMysql() async {
     final db = await MySQLConnection.createConnection(
       host: profile.host,
       port: profile.port,
@@ -188,6 +206,11 @@ ORDER BY schema_name''',
       socketTimeout: _connectTimeout,
     );
     await db.connect(timeoutMs: _connectTimeout.inMilliseconds);
+    return db;
+  }
+
+  Future<Grid> _mysql(String sql, List<String>? params) async {
+    final db = await _openMysql();
     try {
       await db.execute(
         'START TRANSACTION READ ONLY',
@@ -205,6 +228,96 @@ ORDER BY schema_name''',
       );
     } finally {
       await db.close();
+    }
+  }
+
+  @override
+  Future<WriteOutcome> write(
+    WritePlan plan, {
+    required CommitChoice decide,
+  }) => _guard(() async {
+    if (profile.isPostgres) {
+      final db = await _openPg();
+      try {
+        await db.execute('BEGIN READ WRITE');
+        return await _transaction(
+          plan,
+          decide,
+          () async {
+            await db.execute("SET LOCAL statement_timeout = '20s'");
+            final result = await db.execute(
+              pg.Sql(plan.sql),
+              parameters: plan.parameters,
+            );
+            return result.affectedRows;
+          },
+          (command) async {
+            await db.execute(command);
+          },
+        );
+      } finally {
+        await db.close(force: true);
+      }
+    }
+    final db = await _openMysql();
+    Future<void> control(String command) async {
+      await db.execute(command, null, false, _queryTimeout);
+    }
+
+    try {
+      await control('START TRANSACTION READ WRITE');
+      return await _transaction(plan, decide, () async {
+        final engines = await db.execute(
+          'SELECT engine FROM information_schema.tables WHERE table_schema = ? AND table_name = ?',
+          [
+            plan.table.schema.isEmpty ? profile.database : plan.table.schema,
+            plan.table.name,
+          ],
+          false,
+          _queryTimeout,
+        );
+        if (engines.rows.length != 1 ||
+            engines.rows.single.colAt(0).toString().toLowerCase() != 'innodb') {
+          throw const QueryIssue('为支持事务回滚，仅允许写入 InnoDB 基表');
+        }
+        // A native prepared statement also enforces one command for handwritten DML.
+        final stmt = await db.prepare(plan.sql).timeout(_queryTimeout);
+        final result = await stmt
+            .execute(plan.parameters)
+            .timeout(_queryTimeout);
+        return result.affectedRows.toInt();
+      }, control);
+    } finally {
+      await db.close().timeout(_connectTimeout);
+    }
+  });
+
+  Future<WriteOutcome> _transaction(
+    WritePlan plan,
+    CommitChoice decide,
+    Future<int> Function() execute,
+    Future<void> Function(String) control,
+  ) async {
+    bool committing = false;
+    try {
+      final count = await execute();
+      if (plan.singleRow && count != 1) {
+        throw QueryIssue('影响 $count 行，预期为 1 行。请刷新数据后重试。');
+      }
+      final commit = await decide(
+        count,
+      ).timeout(const Duration(seconds: 55), onTimeout: () => false);
+      committing = commit;
+      await control(commit ? 'COMMIT' : 'ROLLBACK');
+      return (affected: count, committed: commit);
+    } catch (_) {
+      if (committing) throw const QueryIssue('提交结果未确认，请先刷新核对数据，不要重复提交');
+      try {
+        await control('ROLLBACK');
+      } catch (_) {
+        throw const QueryIssue('连接异常，未能确认回滚，请重新查询核对');
+      }
+      rethrow;
     }
   }
 }
