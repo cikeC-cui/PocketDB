@@ -133,7 +133,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
     var id = session.db.profile.identity;
     setState(() => sessions[id] = session);
     if (sql) {
-      openEditor(context, session.db);
+      openEditor(context, session.db, tables: session.tables);
       return;
     }
     final disconnect = await Navigator.of(context).push<bool>(

@@ -9,6 +9,8 @@ import 'queries.dart';
 import 'results.dart';
 import 'records.dart';
 import 'write_controls.dart';
+import 'table_controls.dart';
+import 'table_query.dart';
 
 class CatalogPage extends StatefulWidget {
   const CatalogPage({
@@ -72,7 +74,7 @@ class _CatalogPageState extends State<CatalogPage> {
     }
   }
 
-  Widget banner(BuildContext context) {
+  Widget banner(BuildContext context, List<TableRef> tables) {
     final p = db.profile;
     final compact = MediaQuery.sizeOf(context).height < 460;
     return ForestBanner(
@@ -117,7 +119,7 @@ class _CatalogPageState extends State<CatalogPage> {
                 IconButton(
                   tooltip: '编辑 SQL',
                   icon: const Icon(Icons.terminal_rounded, color: brass),
-                  onPressed: () => openEditor(context, db),
+                  onPressed: () => openEditor(context, db, tables: tables),
                 ),
               IconButton(
                 tooltip: '刷新表列表',
@@ -223,7 +225,7 @@ class _CatalogPageState extends State<CatalogPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              banner(context),
+              banner(context, tables),
               SizedBox(height: compact ? 4 : 18),
               if (!compact)
                 Row(
@@ -238,7 +240,7 @@ class _CatalogPageState extends State<CatalogPage> {
                         minimumSize: const Size(0, 42),
                         padding: const EdgeInsets.symmetric(horizontal: 14),
                       ),
-                      onPressed: () => openEditor(context, db),
+                      onPressed: () => openEditor(context, db, tables: tables),
                       icon: const Icon(Icons.terminal_rounded, size: 20),
                       label: const Text('编辑 SQL'),
                     ),
@@ -318,7 +320,8 @@ class _CatalogPageState extends State<CatalogPage> {
                     Navigator.push(
                       context,
                       MaterialPageRoute<void>(
-                        builder: (_) => _TablePage(db: db, table: t),
+                        builder: (_) =>
+                            _TablePage(db: db, table: t, tables: tables),
                       ),
                     );
                   },
@@ -351,7 +354,12 @@ class _CatalogPageState extends State<CatalogPage> {
 }
 
 class _TablePage extends StatefulWidget {
-  const _TablePage({required this.db, required this.table});
+  const _TablePage({
+    required this.db,
+    required this.table,
+    required this.tables,
+  });
+  final List<TableRef> tables;
   final Browser db;
   final TableRef table;
   @override
@@ -360,6 +368,25 @@ class _TablePage extends StatefulWidget {
 
 class _TablePageState extends State<_TablePage> {
   bool writable = false;
+  TableQuery query = const TableQuery();
+  ColumnLayout layout = const ColumnLayout();
+
+  Future<void> filters(List<FieldInfo> columns) async {
+    final next = await tableSheet<TableQuery>(
+      context,
+      FilterSheet(query, columns),
+    );
+    if (mounted && next != null) setState(() => query = next);
+  }
+
+  Future<void> manage(List<FieldInfo> columns) async {
+    final next = await tableSheet<ColumnLayout>(
+      context,
+      ColumnsSheet(layout, columns),
+    );
+    if (mounted && next != null) setState(() => layout = next);
+  }
+
   int revision = 0;
   void refresh() {
     if (!mounted) return;
@@ -417,27 +444,50 @@ class _TablePageState extends State<_TablePage> {
             final tools = writable && !widget.table.view
                 ? RecordTools(widget.db, widget.table, columns, refresh)
                 : null;
+            final options = query;
+            final controls = TableControls(
+              name: widget.table.name,
+              query: options,
+              layout: layout,
+              sortable: {
+                for (final f in columns)
+                  if (!f.binary) f.name,
+              },
+              update: (next) => setState(() => query = next),
+              editColumns: () => manage(columns),
+              count: () => widget.db.countRows(widget.table, columns, options),
+            );
             return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Row(
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      if (!context.largeText)
-                        Icon(
-                          widget.table.view
-                              ? Icons.layers_outlined
-                              : Icons.table_chart_outlined,
-                          color: context.colors.primary,
-                          size: 18,
+                      TextButton.icon(
+                        onPressed: () => filters(columns),
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(0, 48),
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
                         ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          '${columns.length} 个字段',
-                          style: context.type.bodyMedium,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                        icon: const Icon(Icons.filter_alt_outlined, size: 19),
+                        label: const Text('筛选'),
+                      ),
+                      Tooltip(
+                        message: '管理列',
+                        child: TextButton.icon(
+                          onPressed: () => manage(columns),
+                          icon: const Icon(
+                            Icons.view_column_outlined,
+                            size: 19,
+                          ),
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(0, 48),
+                            padding: const EdgeInsets.symmetric(horizontal: 5),
+                          ),
+                          label: const Text('列'),
                         ),
                       ),
                       TextButton.icon(
@@ -445,8 +495,15 @@ class _TablePageState extends State<_TablePage> {
                           minimumSize: const Size(0, 48),
                           padding: const EdgeInsets.symmetric(horizontal: 6),
                         ),
-                        onPressed: () =>
-                            openEditor(context, widget.db, sql, refresh),
+                        onPressed: () => openEditor(
+                          context,
+                          widget.db,
+                          tables: widget.tables,
+                          sql: sql,
+                          onWrite: refresh,
+                          table: widget.table,
+                          fields: columns,
+                        ),
                         icon: const Icon(Icons.terminal_rounded, size: 19),
                         label: const Text('编辑 SQL'),
                       ),
@@ -463,15 +520,79 @@ class _TablePageState extends State<_TablePage> {
                     ],
                   ),
                 ),
+                if (options.rules.isNotEmpty ||
+                    options.sort != null ||
+                    layout.hidden.isNotEmpty ||
+                    layout.pinned != null)
+                  SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        if (options.rules.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: InputChip(
+                              label: ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxWidth: 195,
+                                ),
+                                child: Text(
+                                  options.rules
+                                      .map((r) => r.description)
+                                      .join(options.matchAny ? ' 或 ' : ' 且 '),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              onPressed: () => filters(columns),
+                              onDeleted: () => setState(
+                                () => query = query.filtered([], false),
+                              ),
+                              deleteButtonTooltipMessage: '清空筛选',
+                            ),
+                          ),
+                        if (options.sort != null)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: InputChip(
+                              label: Text(
+                                '${options.sort} ${options.descending ? '降序' : '升序'}',
+                              ),
+                              deleteButtonTooltipMessage: '清除排序',
+                              onDeleted: () => setState(
+                                () => query = TableQuery(
+                                  rules: query.rules,
+                                  matchAny: query.matchAny,
+                                  size: query.size,
+                                ),
+                              ),
+                            ),
+                          ),
+                        if (layout.hidden.isNotEmpty || layout.pinned != null)
+                          ActionChip(
+                            label: Text(
+                              '显示 ${columns.length - layout.hidden.length}/${columns.length} 列',
+                            ),
+                            onPressed: () => manage(columns),
+                          ),
+                      ],
+                    ),
+                  ),
                 Expanded(
                   child: TabBarView(
                     physics: const NeverScrollableScrollPhysics(),
                     children: [
                       Results(
                         tools: tools,
+                        table: controls,
                         revision: revision,
-                        load: (page) =>
-                            widget.db.browse(widget.table, columns, page),
+                        load: (page) => widget.db.browse(
+                          widget.table,
+                          columns,
+                          page,
+                          options: options,
+                        ),
                         keys: columns
                             .where((c) => c.primary)
                             .map((c) => c.name)

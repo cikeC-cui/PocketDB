@@ -38,11 +38,12 @@ class FieldInfo {
 }
 
 class Grid {
-  const Grid(this.columns, this.rows);
+  const Grid(this.columns, this.rows, {this.limit = pageSize});
+  final int limit;
   final List<String> columns;
   final List<List<String?>> rows;
-  bool get hasMore => rows.length > pageSize;
-  int get count => hasMore ? pageSize : rows.length;
+  bool get hasMore => rows.length > limit;
+  int get count => hasMore ? limit : rows.length;
 }
 
 class QueryIssue implements Exception {

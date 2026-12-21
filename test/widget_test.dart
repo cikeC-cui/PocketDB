@@ -10,6 +10,7 @@ import 'package:pocketdb/main.dart';
 import 'package:pocketdb/profile.dart';
 import 'package:pocketdb/queries.dart';
 import 'package:pocketdb/statements.dart';
+import 'package:pocketdb/table_query.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class Sample implements Browser {
@@ -56,18 +57,28 @@ class Sample implements Browser {
   ];
 
   @override
-  Future<Grid> browse(TableRef table, List<FieldInfo> fields, int page) async =>
-      Grid(
-        const ['id', 'city', 'note'],
-        List.generate(
-          page == 0 ? 51 : 2,
-          (i) => [
-            '${page * 50 + i + 1}',
-            ['上海', '杭州', '青岛', '苏州'][i % 4],
-            i.isEven ? null : '已发货',
-          ],
-        ),
-      );
+  Future<int> countRows(
+    TableRef table,
+    List<FieldInfo> fields,
+    TableQuery options,
+  ) async => 52;
+  @override
+  Future<Grid> browse(
+    TableRef table,
+    List<FieldInfo> fields,
+    int page, {
+    TableQuery options = const TableQuery(),
+  }) async => Grid(
+    const ['id', 'city', 'note'],
+    List.generate(
+      page == 0 ? 51 : 2,
+      (i) => [
+        '${page * 50 + i + 1}',
+        ['上海', '杭州', '青岛', '苏州'][i % 4],
+        i.isEven ? null : '已发货',
+      ],
+    ),
+  );
 
   @override
   Future<Grid> run(String query, int page) async => const Grid(

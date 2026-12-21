@@ -1,6 +1,6 @@
 # <img src="android/app/src/main/res/drawable-nodpi/frog.png" width="46" alt=""> PocketDB
 
-在 Android 手机上直连 MySQL、MariaDB 和 PostgreSQL，查表、看字段、编辑记录或手写 SQL。支持内网与 VPN，无需单独部署服务。
+在 Android 手机上直连 MySQL、MariaDB 和 PostgreSQL，筛选和导出数据、编辑记录或手写 SQL。支持内网与 VPN，无需单独部署服务。
 
 <p>
   <img src="docs/home.png" width="23%" alt="我的连接">
@@ -23,13 +23,22 @@
   <img src="docs/edit.png" width="23%" alt="编辑记录">
 </p>
 
+<p>
+  <img src="docs/filters.png" width="23%" alt="组合筛选">
+  <img src="docs/filtered.png" width="23%" alt="按列排序">
+  <img src="docs/export.png" width="23%" alt="CSV 与 JSON 导出">
+  <img src="docs/complete.png" width="23%" alt="SQL 字段补全">
+</p>
+
 截图由 Flutter 组件测试使用示例数据渲染。系统字体、状态栏和键盘随设备而异。
 
 ## 安装
 
 支持 Android 7.0（API 24）及以上。[下载最新版 APK](https://github.com/cikeC-cui/PocketDB/releases/latest/download/PocketDB.apk) 或到 [Releases](https://github.com/cikeC-cui/PocketDB/releases) 查看版本说明和 SHA-256 校验值。
 
-开发预览版使用构建机的调试签名。不同构建之间签名可能变化，无法直接覆盖安装。卸载会清除本机连接记录。正式分发前请自行配置并保管签名密钥。
+从 v0.6.0 起，本仓库 Releases 的 APK 使用固定发行证书，在维护者的电脑上签名。GitHub Actions 的临时构建产物使用不同的测试签名。请从 Releases 安装并升级。v0.5.0 及更早版本无法直接覆盖安装新版。卸载前请记录连接配置，并确保能重新取得密码。后续使用同一发行证书、包名和更高版本号的正式 APK 可覆盖安装。
+
+发行证书 SHA-256 指纹见 [release-cert.sha256](android/release-cert.sha256)。每次发布的 APK 另附文件校验值。
 
 ## 我的连接
 
@@ -45,9 +54,19 @@
 
 在数据目录选择「全部」「表」或「视图」，搜索会同步更新各项计数。主键以金色钥匙标记。点进一行后，可以在当前页内切换上、下一行，或复制某个字段的值。复制内容将进入系统剪贴板，请留意敏感数据。
 
+### 表格工具
+
+- 点「筛选」添加条件，选择「全部满足」或「任一满足」。支持等于、大小比较、包含、前缀、列表、范围、NULL 和日期区间。列表用逗号或换行分隔，最多 100 项。日期区间包含首尾两天，预设日期按手机本地日历计算。筛选和排序在数据库端完成。
+- 点表头切换升序、降序和默认顺序。存在主键时用主键补足排序。点「列」或长按表头，调整列宽、隐藏列或固定一列。行详情仍展示原记录；隐藏列仅影响表格显示和导出，不能用来控制数据访问。
+- 点底部行号范围可跳页。表数据可以选择每页 20、50、100 或 500 行，点「统计总数」计算筛选后总量。大表计数可能耗时，请按需使用。
+- 表格和 SQL 查询结果底部的下载按钮可以导出 CSV 或 JSON。选择「当前页」直接使用已显示的数据；「全部结果」从第一页分批重新查询。请只对可重复执行、排序稳定的查询使用全部导出。数据变化期间，结果可能重复或遗漏。
+- 仅导出可见列。CSV 使用带 BOM 的 UTF-8 编码，可能被表格软件解释成公式的文本前加单引号。JSON 保留 SQL NULL，其余值按应用显示的文本导出，重名列追加序号，二进制内容不会原样导出。请妥善保管未加密的导出文件。导出使用 Android 系统文件选择器，无需授予全部文件访问权限。
+
 ### 手写 SQL
 
 首页的默认连接卡片、数据目录和单表页面都有「编辑 SQL」入口。从表内打开时，编辑器会带入该表的查询语句。每次进入编辑器或表数据页都从只读模式开始，两个页面分别授权。
+
+输入 `SELECT * FROM ord` 时可点选匹配的表名。先写好 `FROM orders AS t`，在 SELECT 后输入 `t.` 可查看字段候选。建议基于当前库的表目录和字段元数据生成，点选才插入。复杂子查询或有歧义的名称可能无法识别。中文输入法正在组词时暂停补全。
 
 1. 编辑区支持中文输入、语法高亮、行号、全屏、复制和基础排版。点下方的 SELECT、INSERT、UPDATE、DELETE 可以插入模板，请先补全表名、字段和值。
 2. 可以在同一个编辑区写多条语句，用分号分开。点「执行当前语句」只运行光标所在的一条。也可以选中一条完整语句执行。查询结果在编辑区下方显示，可拖动分隔条调整高度。历史记录只在当前页面保留最近 20 条，离开页面后清除。
@@ -91,7 +110,7 @@ SELECT 42 AS answer
 - 默认启用 TLS 并验证证书和主机名。请使用与证书匹配的域名和设备信任的证书链。不会自动降级。关闭 TLS 会失去传输保护，部分 MySQL 账号仍要求安全认证。
 - 每次操作单独建立数据库连接。连接名称、默认标记、连接类型、主机、端口、库名、用户名和 TLS 选项保存在应用私有偏好设置中。密码只在用户勾选后交给 [flutter_secure_storage](https://pub.dev/packages/flutter_secure_storage) 在 Android 设备上加密保存，不会写入普通偏好设置的连接记录。能够解锁设备并打开应用的人可以使用已保存的连接。请避免在共享设备上记住密码。
 - 查询支持可作为子查询的 SELECT，并在只读事务中运行。联表查询重名字段请使用别名。手写语句不支持注释、反斜杠、美元引号、DDL、批量脚本或手动事务指令。复杂方言语法可能被拒绝。语法检查用于防止误操作，函数等仍可能有副作用。权限控制依赖服务器上的账号授权。参见 [MySQL 事务文档](https://dev.mysql.com/doc/refman/8.4/en/commit.html) 和 [PostgreSQL 只读事务说明](https://www.postgresql.org/docs/current/sql-set-transaction.html)。
-- 每页显示 50 行，多取 1 行判断是否还有下一页。浏览表时优先按主键排序。没有主键或需要稳定翻页时，请用唯一字段显式排序。翻页会重新查询，期间数据可能变化。大文本或二进制字段较多时，建议只选择需要的列。
+- 默认每页显示 50 行，多取 1 行判断是否还有下一页。浏览表时优先按主键排序。没有主键或需要稳定翻页时，请用唯一字段显式排序。翻页会重新查询，期间数据可能变化。大文本或二进制字段较多时，建议只选择需要的列。
 - 连接超时设为 8 秒，查询超时设为 20 秒。客户端超时后，服务器可能仍在处理查询。应用不提供 SSH 隧道或自定义 CA 导入。
 
 ## 本地构建
@@ -105,13 +124,13 @@ flutter test
 flutter build apk --release
 ```
 
-输出文件为 `build/app/outputs/flutter-apk/app-release.apk`。构建依赖版本见 [pubspec.lock](pubspec.lock)。数据库驱动使用 [mysql_dart](https://pub.dev/packages/mysql_dart) 和 [postgres](https://pub.dev/packages/postgres)。
+本地输出文件为 `build/app/outputs/flutter-apk/app-release.apk`，默认使用调试证书，独立分发前请配置自己的长期签名。构建依赖版本见 [pubspec.lock](pubspec.lock)。数据库驱动使用 [mysql_dart](https://pub.dev/packages/mysql_dart) 和 [postgres](https://pub.dev/packages/postgres)。
 
 ## 可选的真库验证
 
 在独立测试库预先创建 `pocket_sample` 表，按顺序包含 `id INTEGER PRIMARY KEY`、`city VARCHAR(80)`、`note VARCHAR(80)`。准备 52 行，id 从 1 到 52，第 52 行的 city 为「上海」，note 为 SQL NULL。脚本只读取测试数据。
 
-在本地环境中设置 `DB_ENGINE`（`mysql`、`maria` 或 `postgres`）、`DB_HOST`、`DB_NAME`、`DB_USER` 和 `DB_PASSWORD`。可选 `DB_PORT`、`DB_SCHEMA` 和 `DB_TLS`。仅在隔离的本地测试网络中按需将 `DB_TLS` 设为 `off`。运行 `dart run tool/smoke.dart` 验证空库名发现、当前库、表目录、主键、分页、中文、空值和空结果。PostgreSQL 测试账号还需能连接同名库或 `postgres`。请勿把真实连接信息写入仓库或公开日志。
+在本地环境中设置 `DB_ENGINE`（`mysql`、`maria` 或 `postgres`）、`DB_HOST`、`DB_NAME`、`DB_USER` 和 `DB_PASSWORD`。可选 `DB_PORT`、`DB_SCHEMA` 和 `DB_TLS`。仅在隔离的本地测试网络中按需将 `DB_TLS` 设为 `off`。运行 `dart run tool/smoke.dart` 验证空库名发现、当前库、表目录、主键、分页、排序、组合筛选、计数、中文、空值和空结果。PostgreSQL 测试账号还需能连接同名库或 `postgres`。请勿把真实连接信息写入仓库或公开日志。
 
 仅在可丢弃的本机样例库中测试写入。将 `DB_HOST` 设为 `127.0.0.1`，`POCKETDB_WRITE_TEST` 设为 `pocket_sample`，执行 `dart run tool/write_smoke.dart`。这个脚本会在上述样例表中插入、修改、删除临时记录，验证提交、回滚和单行保护。PostgreSQL 的样例表应位于 public 模式。禁止指向业务数据。
 

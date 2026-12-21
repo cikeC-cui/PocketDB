@@ -10,6 +10,7 @@ import 'package:postgres/postgres.dart' as pg;
 import 'profile.dart';
 import 'queries.dart';
 import 'statements.dart';
+import 'table_query.dart';
 
 typedef CommitChoice = Future<bool> Function(int affected);
 typedef WriteOutcome = ({int affected, bool committed});
@@ -21,7 +22,17 @@ abstract interface class Browser {
   Browser atDatabase(String name);
   Future<List<TableRef>> tables();
   Future<List<FieldInfo>> describe(TableRef table);
-  Future<Grid> browse(TableRef table, List<FieldInfo> fields, int page);
+  Future<Grid> browse(
+    TableRef table,
+    List<FieldInfo> fields,
+    int page, {
+    TableQuery options = const TableQuery(),
+  });
+  Future<int> countRows(
+    TableRef table,
+    List<FieldInfo> fields,
+    TableQuery options,
+  );
   Future<Grid> run(String query, int page);
 }
 
@@ -100,8 +111,35 @@ ORDER BY schema_name''',
   }
 
   @override
-  Future<Grid> browse(TableRef table, List<FieldInfo> fields, int page) =>
-      _read(_sql.browse(table, fields, page));
+  Future<Grid> browse(
+    TableRef table,
+    List<FieldInfo> fields,
+    int page, {
+    TableQuery options = const TableQuery(),
+  }) async {
+    final plan = options.build(_sql, table, fields, page);
+    final grid = await _read(
+      plan.sql,
+      plan.values.isEmpty ? null : plan.values,
+    );
+    return Grid(grid.columns, grid.rows, limit: options.size);
+  }
+
+  @override
+  Future<int> countRows(
+    TableRef table,
+    List<FieldInfo> fields,
+    TableQuery options,
+  ) async {
+    final plan = options.build(_sql, table, fields, 0, count: true);
+    final grid = await _read(
+      plan.sql,
+      plan.values.isEmpty ? null : plan.values,
+    );
+    final count = int.tryParse(grid.rows.first.first ?? '');
+    if (count == null) throw const QueryIssue('未能读取总行数');
+    return count;
+  }
 
   @override
   Future<Grid> run(String query, int page) async =>

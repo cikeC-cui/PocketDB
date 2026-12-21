@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import 'components.dart';
+import 'completion.dart';
 import 'database.dart';
 import 'design.dart';
 import 'queries.dart';
@@ -11,14 +12,19 @@ import 'write_controls.dart';
 
 void openEditor(
   BuildContext context,
-  Browser db, [
+  Browser db, {
+  required List<TableRef> tables,
   String sql = '',
   VoidCallback? onWrite,
-]) {
+  TableRef? table,
+  List<FieldInfo>? fields,
+}) {
+  final completion = SqlCompletion(db, tables, table: table, fields: fields);
   Navigator.push(
     context,
     MaterialPageRoute<void>(
-      builder: (_) => _Editor(db: db, sql: sql, onWrite: onWrite),
+      builder: (_) =>
+          _Editor(db: db, sql: sql, onWrite: onWrite, completion: completion),
     ),
   );
 }
@@ -86,7 +92,13 @@ class SqlController extends TextEditingController {
 }
 
 class _Editor extends StatefulWidget {
-  const _Editor({required this.db, required this.sql, this.onWrite});
+  const _Editor({
+    required this.db,
+    required this.sql,
+    this.onWrite,
+    required this.completion,
+  });
+  final SqlCompletion completion;
   final Browser db;
   final String sql;
   final VoidCallback? onWrite;
@@ -347,6 +359,13 @@ class _EditorState extends State<_Editor> {
               ],
             ),
           ),
+          if (!busy)
+            CompletionBar(
+              text: text,
+              focus: focus,
+              engine: widget.completion,
+              onInsert: clearResult,
+            ),
           const Divider(color: Color(0xff29433e)),
           Expanded(
             child: TextSelectionTheme(

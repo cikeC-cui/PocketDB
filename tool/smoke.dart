@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:pocketdb/database.dart';
 import 'package:pocketdb/profile.dart';
 import 'package:pocketdb/queries.dart';
+import 'package:pocketdb/table_query.dart';
 
 void check(bool condition, String step) {
   if (!condition) throw StateError('Failed: $step');
@@ -54,6 +55,27 @@ Future<void> main() async {
     last.count == 2 && !last.hasMore && last.rows[1][0] == '52',
     'last page',
   );
+  const query = TableQuery(
+    size: 20,
+    sort: 'id',
+    descending: true,
+    rules: [
+      FilterRule('id', Operator.range, '2', '44'),
+      FilterRule('city', Operator.contains, '海'),
+      FilterRule('note', Operator.isNull),
+    ],
+  );
+  final middle = await db.browse(table, fields, 1, options: query);
+  check(
+    middle.count == 20 && middle.hasMore && middle.rows.first.first == '24',
+    'filtered page',
+  );
+  check(await db.countRows(table, fields, query) == 43, 'filtered count');
+  final either = query.filtered(const [
+    FilterRule('id', Operator.anyOf, '2,3'),
+    FilterRule('id', Operator.atLeast, '51'),
+  ], true);
+  check(await db.countRows(table, fields, either) == 4, 'OR and IN');
   final sql = SqlBuilder(engine).select(table, fields);
   final selected = await db.run('$sql;', 1);
   check(
