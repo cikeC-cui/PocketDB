@@ -8,7 +8,16 @@ import 'components.dart';
 import 'design.dart';
 import 'queries.dart';
 
-enum ExportFormat { csv, json }
+import 'workbook.dart';
+
+enum ExportFormat {
+  csv('text/csv'),
+  json('application/json'),
+  xlsx('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+
+  const ExportFormat(this.mime);
+  final String mime;
+}
 
 List<String> exportKeys(List<String> names) {
   final used = <String>{};
@@ -32,17 +41,13 @@ String _csv(String? raw) {
   return '"${text.replaceAll('"', '""')}"';
 }
 
-Stream<String> exportData({
-  required ExportFormat format,
+Stream<List<String?>> exportRows({
   required Grid visible,
   required List<int> indices,
   Future<Grid> Function(int page)? fetch,
   bool Function()? cancelled,
   ValueChanged<int>? progress,
 }) async* {
-  final names = exportKeys([for (final i in indices) visible.columns[i]]);
-  final csv = format == ExportFormat.csv;
-  yield csv ? '\ufeff${names.map(_csv).join(',')}\r\n' : '[\n';
   var count = 0;
   for (var page = 0; ; page++) {
     if (cancelled?.call() == true) return;
@@ -53,26 +58,52 @@ Stream<String> exportData({
         )) {
       throw const QueryIssue('结果列已更改，请刷新后重新导出');
     }
-    final buffer = StringBuffer();
     for (final row in grid.rows.take(grid.count)) {
       if (cancelled?.call() == true) return;
-      final values = [for (final i in indices) row[i]];
-      if (csv) {
-        buffer.write('${values.map(_csv).join(',')}\r\n');
-      } else {
-        if (count > 0) buffer.write(',\n');
-        buffer.write(jsonEncode(Map.fromIterables(names, values)));
-      }
+      yield [for (final i in indices) row[i]];
       count++;
-      if (buffer.length >= 65536) {
-        yield buffer.toString();
-        buffer.clear();
-      }
     }
-    if (buffer.isNotEmpty) yield buffer.toString();
     progress?.call(count);
     if (fetch == null || !grid.hasMore) break;
   }
+}
+
+Stream<String> exportData({
+  required ExportFormat format,
+  required Grid visible,
+  required List<int> indices,
+  Future<Grid> Function(int page)? fetch,
+  bool Function()? cancelled,
+  ValueChanged<int>? progress,
+}) async* {
+  if (format == ExportFormat.xlsx) {
+    throw ArgumentError('Use writeWorkbook for binary exports');
+  }
+  final names = exportKeys([for (final i in indices) visible.columns[i]]);
+  final csv = format == ExportFormat.csv;
+  yield csv ? '\ufeff${names.map(_csv).join(',')}\r\n' : '[\n';
+  var first = true;
+  final buffer = StringBuffer();
+  await for (final values in exportRows(
+    visible: visible,
+    indices: indices,
+    fetch: fetch,
+    cancelled: cancelled,
+    progress: progress,
+  )) {
+    if (csv) {
+      buffer.write('${values.map(_csv).join(',')}\r\n');
+    } else {
+      if (!first) buffer.write(',\n');
+      buffer.write(jsonEncode(Map.fromIterables(names, values)));
+      first = false;
+    }
+    if (buffer.length >= 65536) {
+      yield buffer.toString();
+      buffer.clear();
+    }
+  }
+  if (buffer.isNotEmpty) yield buffer.toString();
   if (!csv) yield '\n]\n';
 }
 
@@ -94,7 +125,7 @@ class ExportSheet extends StatefulWidget {
 
 class _ExportState extends State<ExportSheet> {
   static const bridge = MethodChannel('io.github.cikecui.pocketdb/export');
-  ExportFormat format = ExportFormat.csv;
+  ExportFormat format = ExportFormat.xlsx;
   bool all = false, running = false, cancelled = false;
   int count = 0;
   String? error;
@@ -116,22 +147,40 @@ class _ExportState extends State<ExportSheet> {
       final path = await bridge.invokeMethod<String>('newFile');
       if (path == null) throw const QueryIssue('无法创建临时文件');
       file = File(path);
-      final sink = file.openWrite();
-      try {
-        await sink.addStream(
-          exportData(
-            format: format,
+      void update(int n) {
+        if (mounted) setState(() => count = n);
+      }
+
+      final fetch = all ? widget.load : null;
+      if (format == ExportFormat.xlsx) {
+        await writeWorkbook(
+          file,
+          exportKeys([for (final i in widget.indices) widget.grid.columns[i]]),
+          exportRows(
             visible: widget.grid,
             indices: widget.indices,
-            fetch: all ? widget.load : null,
+            fetch: fetch,
             cancelled: () => cancelled,
-            progress: (n) {
-              if (mounted) setState(() => count = n);
-            },
-          ).transform(utf8.encoder),
+            progress: update,
+          ),
+          cancelled: () => cancelled,
         );
-      } finally {
-        await sink.close();
+      } else {
+        final sink = file.openWrite();
+        try {
+          await sink.addStream(
+            exportData(
+              format: format,
+              visible: widget.grid,
+              indices: widget.indices,
+              fetch: fetch,
+              cancelled: () => cancelled,
+              progress: update,
+            ).transform(utf8.encoder),
+          );
+        } finally {
+          await sink.close();
+        }
       }
       if (cancelled || !mounted) return;
       final prefix = widget.name.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
@@ -139,7 +188,7 @@ class _ExportState extends State<ExportSheet> {
         'path': file.path,
         'name':
             '${prefix}_${DateTime.now().millisecondsSinceEpoch}.${format.name}',
-        'type': format == ExportFormat.csv ? 'text/csv' : 'application/json',
+        'type': format.mime,
       });
       if (mounted && ok == true) Navigator.pop(context, count);
     } on QueryIssue catch (e) {
@@ -173,7 +222,9 @@ class _ExportState extends State<ExportSheet> {
           ),
           const SizedBox(height: 14),
           SegmentedButton<ExportFormat>(
+            showSelectedIcon: false,
             segments: const [
+              ButtonSegment(value: ExportFormat.xlsx, label: Text('Excel')),
               ButtonSegment(value: ExportFormat.csv, label: Text('CSV')),
               ButtonSegment(value: ExportFormat.json, label: Text('JSON')),
             ],
@@ -202,6 +253,14 @@ class _ExportState extends State<ExportSheet> {
             style: context.type.bodySmall,
           ),
           const SizedBox(height: 8),
+          if (format == ExportFormat.xlsx)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text(
+                'Excel (.xlsx) · 冻结表头，按文本保留长编号和前导零。',
+                style: context.type.bodySmall,
+              ),
+            ),
           Text(
             '导出文件未加密，请选择可信保存位置。',
             style: TextStyle(color: context.gold, fontSize: 13),

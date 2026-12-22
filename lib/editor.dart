@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
@@ -8,6 +9,8 @@ import 'design.dart';
 import 'queries.dart';
 import 'results.dart';
 import 'statements.dart';
+import 'sql_library.dart';
+import 'sql_notebook.dart';
 import 'write_controls.dart';
 
 void openEditor(
@@ -23,8 +26,13 @@ void openEditor(
   Navigator.push(
     context,
     MaterialPageRoute<void>(
-      builder: (_) =>
-          _Editor(db: db, sql: sql, onWrite: onWrite, completion: completion),
+      builder: (_) => _Editor(
+        db: db,
+        sql: sql,
+        onWrite: onWrite,
+        completion: completion,
+        table: table,
+      ),
     ),
   );
 }
@@ -96,9 +104,11 @@ class _Editor extends StatefulWidget {
     required this.db,
     required this.sql,
     this.onWrite,
+    this.table,
     required this.completion,
   });
   final SqlCompletion completion;
+  final TableRef? table;
   final Browser db;
   final String sql;
   final VoidCallback? onWrite;
@@ -107,10 +117,15 @@ class _Editor extends StatefulWidget {
   State<_Editor> createState() => _EditorState();
 }
 
-class _EditorState extends State<_Editor> {
+class _EditorState extends State<_Editor> with WidgetsBindingObserver {
   late final text = SqlController(widget.sql);
   final focus = FocusNode();
-  final history = <String>[];
+  late final notebook = SqlNotebook(widget.db.profile);
+  Timer? timer;
+  int revision = 0;
+  bool dirty = false;
+  late String lastText = widget.sql;
+  String draftState = '';
   final scroll = ScrollController();
   bool writable = false, busy = false, full = false;
   String? error, status, query;
@@ -125,7 +140,72 @@ class _EditorState extends State<_Editor> {
   );
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    text.addListener(edited);
+    unawaited(restore());
+  }
+
+  Future<void> restore() async {
+    try {
+      final saved = await notebook.draft(widget.table);
+      if (!mounted || revision != 0 || saved == null) return;
+      lastText = saved.sql;
+      text.value = TextEditingValue(
+        text: lastText,
+        selection: TextSelection.collapsed(offset: lastText.length),
+      );
+      setState(() => draftState = '已恢复草稿');
+    } catch (_) {
+      if (mounted) setState(() => draftState = '草稿读取失败');
+    }
+  }
+
+  void edited() {
+    if (text.text == lastText) return;
+    lastText = text.text;
+    revision++;
+    dirty = true;
+    timer?.cancel();
+    if (draftState.isNotEmpty) setState(() => draftState = '');
+    timer = Timer(
+      const Duration(milliseconds: 600),
+      () => unawaited(flushDraft()),
+    );
+  }
+
+  Future<void> flushDraft() async {
+    timer?.cancel();
+    if (!dirty) return;
+    dirty = false;
+    final id = revision;
+    final sql = lastText == widget.sql ? '' : lastText;
+    try {
+      await notebook.saveDraft(widget.table, sql);
+      if (mounted && revision == id) {
+        setState(() => draftState = sql.trim().isEmpty ? '' : '草稿已保存');
+      }
+    } catch (_) {
+      if (mounted && revision == id) {
+        setState(() {
+          dirty = true;
+          draftState = '草稿保存失败';
+        });
+      }
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) unawaited(flushDraft());
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    text.removeListener(edited);
+    unawaited(flushDraft());
     focus.dispose();
     text.dispose();
     scroll.dispose();
@@ -198,49 +278,100 @@ class _EditorState extends State<_Editor> {
     }
   }
 
-  Future<void> showHistory() async {
-    final chosen = await showModalBottomSheet<String>(
-      context: context,
-      useSafeArea: true,
-      builder: (sheet) => SafeArea(
-        child: Column(
-          children: [
-            Text('本页执行历史', style: context.type.titleLarge),
-            const SizedBox(height: 8),
-            Text('仅在本页保留，点选后放入编辑区', style: context.type.bodySmall),
-            Expanded(
-              child: history.isEmpty
-                  ? const Notice('还没有执行记录')
-                  : ListView.builder(
-                      itemCount: history.length,
-                      itemBuilder: (_, i) => ListTile(
-                        leading: const Icon(Icons.history_rounded),
-                        title: Text(
-                          history[i],
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        onTap: () => Navigator.pop(sheet, history[i]),
-                      ),
-                    ),
-            ),
-          ],
+  Future<void> favorite() async {
+    final selection = text.selection;
+    final sql = selection.isValid && !selection.isCollapsed
+        ? selection.textInside(text.text)
+        : text.text;
+    focus.unfocus();
+    if (sql.trim().isEmpty) {
+      await library(Shelf.favorites);
+      return;
+    }
+    final ok = await favoriteDialog(context, notebook, sql);
+    if (mounted && ok) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('已保存收藏')));
+    }
+  }
+
+  void resetDraft() {
+    if (!mounted) return;
+    timer?.cancel();
+    revision++;
+    dirty = false;
+    lastText = widget.sql;
+    setText(lastText);
+    setState(() => draftState = '');
+  }
+
+  Future<void> library(Shelf section) async {
+    focus.unfocus();
+    await flushDraft();
+    if (!mounted) return;
+    final chosen = await Navigator.push<SqlEntry>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => SqlLibraryPage(
+          notebook: notebook,
+          database: widget.db.profile.database,
+          initial: section,
+          activeDraft: SqlNotebook.draftId(widget.table),
+          onDraftDeleted: resetDraft,
         ),
       ),
     );
-    if (chosen != null && mounted) setText(chosen);
+    if (!mounted || chosen == null || chosen.sql == text.text) return;
+    if (text.text.trim().isNotEmpty && text.text != widget.sql) {
+      final replace = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: const Text('载入 SQL'),
+          content: const Text('替换将覆盖当前草稿，也可以保留原文并追加到末尾。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, false),
+              child: const Text('追加'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('替换'),
+            ),
+          ],
+        ),
+      );
+      if (replace == null || !mounted) return;
+      if (!replace) {
+        final current = text.text.trimRight();
+        setText('$current${current.endsWith(';') ? '' : ';'}\n\n${chosen.sql}');
+        return;
+      }
+    }
+    setText(chosen.sql);
   }
 
-  void remember(String sql) {
-    history.remove(sql);
-    history.insert(0, sql);
-    if (history.length > 20) history.removeLast();
+  Future<void> remember(String sql, String outcome) async {
+    try {
+      await notebook.record(sql, outcome);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('SQL 已执行，历史记录未能保存')));
+      }
+    }
   }
 
   Future<void> execute() async {
     if (busy) return;
     final sel = text.selection;
     final source = text.text;
+    String? running;
     focus.unfocus();
     setState(() {
       busy = true;
@@ -256,9 +387,12 @@ class _EditorState extends State<_Editor> {
       if (RegExp(r'^select\b', caseSensitive: false).hasMatch(sql)) {
         SqlBuilder(widget.db.profile.engine).custom(sql, 0);
         final watch = Stopwatch()..start();
+        running = sql;
         final grid = await widget.db.run(sql, 0);
+        running = null;
+        watch.stop();
         if (!mounted) return;
-        remember(sql);
+        unawaited(remember(sql, '查询成功'));
         setState(() {
           query = sql;
           initial = grid;
@@ -271,6 +405,7 @@ class _EditorState extends State<_Editor> {
         if (!await authorizeSql(context, widget.db.profile, plan) || !mounted) {
           return;
         }
+        running = sql;
         final receipt = await widget.db.write(
           plan,
           decide: (count) async {
@@ -286,7 +421,16 @@ class _EditorState extends State<_Editor> {
           },
         );
         if (!mounted) return;
-        remember(sql);
+        running = null;
+        unawaited(
+          remember(
+            sql,
+            receipt.committed
+                ? '已提交 · ${receipt.affected} 行'
+                : '已回滚 · ${receipt.affected} 行',
+          ),
+        );
+        if (!mounted) return;
         if (receipt.committed) widget.onWrite?.call();
         setState(
           () => status =
@@ -294,6 +438,7 @@ class _EditorState extends State<_Editor> {
         );
       }
     } catch (e) {
+      if (running != null) unawaited(remember(running, '执行异常'));
       if (mounted) setState(() => error = explain(e));
     } finally {
       if (mounted) {
@@ -319,26 +464,60 @@ class _EditorState extends State<_Editor> {
             padding: const EdgeInsets.only(left: 14),
             child: Row(
               children: [
-                const Icon(Icons.terminal_rounded, size: 18, color: brass),
-                const SizedBox(width: 8),
-                const Expanded(
-                  child: FittedBox(
-                    alignment: Alignment.centerLeft,
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      'SQL',
-                      style: TextStyle(
-                        color: ivory,
-                        letterSpacing: 1,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 15,
+                Expanded(
+                  child: InkWell(
+                    onTap: busy ? null : () => library(Shelf.favorites),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 5),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Row(
+                            children: [
+                              Icon(
+                                Icons.folder_open_rounded,
+                                size: 18,
+                                color: brass,
+                              ),
+                              SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  '资料库',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: ivory,
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 14,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (draftState.isNotEmpty)
+                            Text(
+                              draftState,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Color(0xffb7d5c7),
+                                fontSize: 12,
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                   ),
                 ),
                 IconButton(
+                  tooltip: '收藏 SQL',
+                  onPressed: busy ? null : favorite,
+                  icon: const Icon(Icons.star_outline_rounded, color: brass),
+                ),
+                IconButton(
                   tooltip: '执行历史',
-                  onPressed: busy ? null : showHistory,
+                  onPressed: busy ? null : () => library(Shelf.history),
                   icon: const Icon(Icons.history, color: ivory, size: 20),
                 ),
                 IconButton(

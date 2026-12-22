@@ -4,6 +4,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'profile.dart';
+import 'sql_notebook.dart';
 
 class ConnectionHistory {
   static const _key = 'profiles';
@@ -94,6 +95,7 @@ class ConnectionHistory {
     final old = await load();
     final next = old.where((h) => h.identity != p.identity).toList();
     await forgetPassword(p);
+    await SqlNotebook(p).deleteAll();
     await _write(next);
     return next;
   }

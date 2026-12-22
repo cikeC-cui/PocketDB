@@ -184,7 +184,9 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
             context: context,
             builder: (dialog) => AlertDialog(
               title: const Text('移除连接？'),
-              content: Text('将从本机移除“${p.title}”和已保存的密码。数据库中的数据不受影响。'),
+              content: Text(
+                '将从本机移除“${p.title}”、已存密码以及该库的 SQL 收藏、历史与草稿。数据库中的数据不受影响。',
+              ),
               actions: [
                 TextButton(
                   onPressed: () => Navigator.pop(dialog, false),
